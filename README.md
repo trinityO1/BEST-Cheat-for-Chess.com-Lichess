@@ -52,6 +52,30 @@ BEST-Cheat-for-Chess.com-Lichess/
 
 ---
 
+## v19.7 License Server (Always Online)
+
+The fork adds `dist/13-upgrade.js` on top of the 12 generated chunks. Its cloud license client always talks to the live worker baked into `KEY_API_BASE`:
+
+```text
+https://ech0-keys.universal-badge.workers.dev
+```
+
+There is no offline grace, no local server fallback, and no runtime server-URL setting. Activation, 60-second heartbeats, tab-focus revalidation, and network-loss lockout are all enforced against that endpoint. The lock screen only takes an `ECH0-XXXX-XXXX-XXXX-XXXX` key.
+
+Admin routes require `Authorization: Bearer <ADMIN_TOKEN>`:
+
+```bash
+curl https://ech0-keys.universal-badge.workers.dev/v1/ping
+curl -X POST https://ech0-keys.universal-badge.workers.dev/admin/keys \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"count":5,"plan":"pro","days":30,"maxHwids":1,"note":"batch-1"}'
+```
+
+Worker source, D1 schema, and reference config live in `worker/`. See `docs/UPGRADE-v19.md` for install and operations notes.
+
+---
+
 ## Development & Testing Workflow
 
 Requires **Node.js >= 18** (no external `npm install` packages needed).

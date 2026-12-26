@@ -1,5 +1,5 @@
 // ============================================================================
-// BEST Cheat for Chess.com & Lichess v19.6.0 — 13-upgrade.js
+// BEST Cheat for Chess.com & Lichess v19.7.0 — 13-upgrade.js
 // UI Overhaul · Session Guardian (anti-ban) · Stealth Hardening · Cloud License
 // Loads AFTER 01..12 via @require. No edits to the original modules required.
 // ============================================================================
@@ -13,10 +13,9 @@
         return;
     }
 
-    const UPGRADE_VERSION = "19.6.0";
-    // Default license server. Override from the Key tab (or the lock screen's
-    // "License server settings" fold) without editing this file.
-    const KEY_API_BASE = "https://ech0-keys.greasyfork.workers.dev";
+    const UPGRADE_VERSION = "19.7.0";
+    // Always-online license server. Hardcoded; there is no local fallback.
+    const KEY_API_BASE = "https://ech0-keys.universal-badge.workers.dev";
 
     // ------------------------------------------------------------------------
     // upgrade/store.js — sync-capable storage + GM-aware JSON HTTP
@@ -115,21 +114,12 @@
             });
         }
 
-        function sanitizeApiBase(raw) {
-            const s = String(raw || "").trim().replace(/\/+$/, "");
-            if (!/^https?:\/\/[^\s/]+/i.test(s)) return "";
-            return s;
-        }
-
         function apiBase() {
-            const saved = sanitizeApiBase(gmRead("bcu_api_base", ""));
-            return saved || KEY_API_BASE;
+            return KEY_API_BASE;
         }
 
-        function setApiBase(raw) {
-            const clean = sanitizeApiBase(raw);
-            gmWrite("bcu_api_base", clean === KEY_API_BASE ? "" : clean);
-            return apiBase();
+        function setApiBase() {
+            return KEY_API_BASE;
         }
 
         Object.assign(exports, { gmRead, gmWrite, httpJson, UPGRADE_VERSION, KEY_API_BASE, apiBase, setApiBase });
@@ -496,17 +486,16 @@
     });
 
     // ------------------------------------------------------------------------
-    // upgrade/key-client.js — cloud license activation, HWID binding, grace
+    // upgrade/key-client.js — cloud license activation, HWID binding, always online
     // ------------------------------------------------------------------------
     __BC.define("upgrade/key-client.js", function (module, exports, require) {
-        const { gmRead, gmWrite, httpJson, UPGRADE_VERSION, apiBase, setApiBase } = require("upgrade/store.js");
+        const { gmRead, gmWrite, httpJson, UPGRADE_VERSION, apiBase } = require("upgrade/store.js");
 
         const STORE_KEY = "bcu_license_v1";
         const HWID_KEY = "bcu_hwid_v1";
-        const GRACE_MS = 24 * 60 * 60 * 1000;
 
         const KC = {
-            status: "unchecked", // unchecked | checking | valid | grace | locked
+            status: "unchecked", // unchecked | checking | valid | locked
             plan: "",
             key: "",
             token: "",
@@ -630,7 +619,7 @@
         }
 
         function isLocked() {
-            return !(KC.status === "valid" || KC.status === "grace");
+            return KC.status !== "valid";
         }
 
         function getSnapshot() {
@@ -694,14 +683,14 @@
                 return { ok: true, plan: KC.plan, expiresAt: KC.expiresAt };
             } catch (_) {
                 KC.status = "locked";
-                KC.message = "Cannot reach license server.";
+                KC.message = "Cannot reach license server — online validation required.";
                 emit();
                 return { ok: false, error: "network", message: KC.message };
             }
         }
 
         async function refresh(opts = {}) {
-            if (KC.checking) return !isLocked();
+            if (KC.checking) return KC.status === "valid";
             if (!KC.token || !KC.key) {
                 KC.status = "locked";
                 KC.message = "Enter a license key to activate.";
@@ -741,7 +730,10 @@
                 }
                 const code = (json && json.error) || "server_error";
                 if (code === "server_error" || String(code).startsWith("http_5")) {
-                    return fallbackGrace();
+                    KC.status = "locked";
+                    KC.message = "License server unavailable — online validation required.";
+                    emit();
+                    return false;
                 }
                 if (code === "token_expired" || code === "invalid_token" || code === "hwid_mismatch" || code === "not_found" || code === "banned" || code === "revoked") {
                     KC.token = "";
@@ -753,24 +745,11 @@
                 return false;
             } catch (_) {
                 KC.checking = false;
-                return fallbackGrace();
-            }
-        }
-
-        function fallbackGrace() {
-            const now = Date.now();
-            const notExpired = !KC.expiresAt || KC.expiresAt > now;
-            const withinGrace = KC.lastValidAt && (now - KC.lastValidAt) < GRACE_MS;
-            if (KC.token && notExpired && withinGrace) {
-                KC.status = "grace";
-                KC.message = "Offline — running on 24h grace until next server check.";
+                KC.status = "locked";
+                KC.message = "Offline — online license validation required. Reconnect to continue.";
                 emit();
-                return true;
+                return false;
             }
-            KC.status = "locked";
-            KC.message = "License server unreachable and offline grace expired.";
-            emit();
-            return false;
         }
 
         function deactivate() {
@@ -790,16 +769,24 @@
             KC.inited = true;
             restore();
             refresh({ showChecking: false }).catch(() => {});
+            // Always-online: short heartbeat so revocation, expiry and network loss lock quickly.
             KC.timers.push(setInterval(() => {
                 if (KC.token) refresh({ heartbeat: true }).catch(() => {});
-            }, 10 * 60 * 1000));
+            }, 60 * 1000));
             document.addEventListener("visibilitychange", () => {
-                if (document.visibilityState === "visible" && KC.token && (Date.now() - KC.lastRefreshAt) > 120000) {
+                if (document.visibilityState === "visible" && KC.token && (Date.now() - KC.lastRefreshAt) > 15000) {
                     refresh({ heartbeat: true }).catch(() => {});
                 }
             });
             window.addEventListener("online", () => {
                 if (KC.token) refresh({ heartbeat: true }).catch(() => {});
+            });
+            window.addEventListener("offline", () => {
+                if (KC.status === "valid") {
+                    KC.status = "locked";
+                    KC.message = "Offline — online license validation required. Reconnect to continue.";
+                    emit();
+                }
             });
         }
 
@@ -1380,11 +1367,9 @@
             const kc = require("upgrade/key-client.js");
             const s = kc.getSnapshot();
             const statusText = s.status === "valid" ? "Active"
-                : s.status === "grace" ? "Grace"
                 : s.status === "checking" ? "Checking…"
                 : "Locked";
             const pillClass = s.status === "valid" ? "upg-pill upg-pill-good"
-                : s.status === "grace" ? "upg-pill upg-pill-warn"
                 : s.status === "checking" ? "upg-pill"
                 : "upg-pill upg-pill-bad";
 
@@ -1398,7 +1383,7 @@
             if (r.keyHwid) r.keyHwid.textContent = s.hwid || "—";
             if (r.keyMsg) {
                 r.keyMsg.textContent = s.message || "";
-                r.keyMsg.classList.toggle("is-bad", s.locked && !s.message.includes("grace"));
+                r.keyMsg.classList.toggle("is-bad", s.locked && Boolean(s.message));
                 r.keyMsg.classList.toggle("is-good", s.status === "valid");
             }
             if (r.lockHwid) r.lockHwid.textContent = s.hwid || "—";
@@ -1420,7 +1405,7 @@
             const keyBadge = r.keyBadge;
             if (keyBadge) {
                 keyBadge.classList.toggle("is-good", s.status === "valid");
-                keyBadge.classList.toggle("is-warn", s.status === "grace" || s.status === "checking");
+                keyBadge.classList.toggle("is-warn", s.status === "checking");
                 keyBadge.classList.toggle("is-bad", s.status === "locked");
                 const lbl = keyBadge.querySelector(".lbl");
                 if (lbl) lbl.textContent = s.status === "valid" ? (s.plan ? s.plan.toUpperCase().slice(0, 10) : "PRO") : statusText.toUpperCase();
@@ -1659,7 +1644,7 @@
                 <div class="upg-pane-head">
                     <div>
                         <div class="upg-pane-title">Cloud License</div>
-                        <div class="upg-pane-sub">HWID-bound access key · validated online with 24h offline grace</div>
+                        <div class="upg-pane-sub">HWID-bound access key · validated online, always connected</div>
                     </div>
                     <span id="upgKeyStatePill" class="upg-pill">Checking…</span>
                 </div>
@@ -1683,13 +1668,6 @@
                     <div class="upg-btn-row">
                         <button type="button" id="upgBtnDeactivate" class="upg-btn upg-btn-ghost">Clear local key</button>
                     </div>
-                    <div class="upg-field">
-                        <span>License server URL</span>
-                        <div class="upg-key-row">
-                            <input type="text" id="upgKeyApiInput" class="upg-mono" placeholder="https://ech0-keys.example.workers.dev" spellcheck="false" autocomplete="off">
-                            <button type="button" id="upgBtnSaveApi" class="upg-btn">Save</button>
-                        </div>
-                    </div>
                 </div>`;
             inner.appendChild(keyPane);
 
@@ -1707,13 +1685,6 @@
                     <button type="button" id="upgLockBtn" class="upg-btn upg-btn-primary">Activate license</button>
                 </div>
                 <div id="upgLockMsg" class="upg-hint"></div>
-                <details class="upg-lock-adv">
-                    <summary>License server settings</summary>
-                    <div class="upg-key-row">
-                        <input type="text" id="upgLockApiInput" class="upg-mono" placeholder="https://ech0-keys.example.workers.dev" spellcheck="false" autocomplete="off">
-                        <button type="button" id="upgLockApiSave" class="upg-btn">Save</button>
-                    </div>
-                </details>
                 <div class="upg-lock-foot">
                     <span>HWID: <code id="upgLockHwid" class="upg-mono"></code></span>
                     <button type="button" id="upgLockCopy">copy</button>
@@ -1757,8 +1728,6 @@
                 keyChecked: keyPane.querySelector("#upgKeyChecked"),
                 keyHwid: keyPane.querySelector("#upgKeyHwid"),
                 keyMsg: keyPane.querySelector("#upgKeyMsg"),
-                keyApiInput: keyPane.querySelector("#upgKeyApiInput"),
-                btnSaveApi: keyPane.querySelector("#upgBtnSaveApi"),
                 keyInput: keyPane.querySelector("#upgKeyInput"),
                 btnActivate: keyPane.querySelector("#upgBtnActivate"),
                 btnDeactivate: keyPane.querySelector("#upgBtnDeactivate"),
@@ -1768,32 +1737,12 @@
                 lockBtn: lock.querySelector("#upgLockBtn"),
                 lockMsg: lock.querySelector("#upgLockMsg"),
                 lockHwid: lock.querySelector("#upgLockHwid"),
-                lockCopy: lock.querySelector("#upgLockCopy"),
-                lockApiInput: lock.querySelector("#upgLockApiInput"),
-                lockApiSave: lock.querySelector("#upgLockApiSave")
+                lockCopy: lock.querySelector("#upgLockCopy")
             };
             installedRefs = refs;
 
             const guard = requireRef("upgrade/guard.js");
             const kc = requireRef("upgrade/key-client.js");
-            refs.keyApiInput.value = kc.getSnapshot().apiBase;
-            refs.lockApiInput.value = kc.getSnapshot().apiBase;
-
-            const saveApiBase = async (sourceEl) => {
-                let clean = "";
-                try {
-                    clean = requireRef("upgrade/store.js").setApiBase(sourceEl.value);
-                } catch (_) { return; }
-                refs.keyApiInput.value = clean;
-                refs.lockApiInput.value = clean;
-                toast("License server: " + clean, "good");
-                try { await kc.refresh({ showChecking: true, heartbeat: true }); } catch (_) {}
-                refreshKeyUI();
-            };
-            refs.btnSaveApi.addEventListener("click", () => saveApiBase(refs.keyApiInput));
-            refs.keyApiInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveApiBase(refs.keyApiInput); } });
-            refs.lockApiSave.addEventListener("click", () => saveApiBase(refs.lockApiInput));
-            refs.lockApiInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); saveApiBase(refs.lockApiInput); } });
 
             const bindNumber = (el, key, transform) => {
                 el.addEventListener("change", () => {
