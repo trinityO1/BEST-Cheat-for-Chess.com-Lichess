@@ -52,16 +52,16 @@ BEST-Cheat-for-Chess.com-Lichess/
 
 ---
 
-## v19.9 Upgrade Pack (License-Free)
+## v19.10 Upgrade Pack (License-Free · Guardian v2 + Stealth Suite)
 
-The fork adds `dist/13-upgrade.js` on top of the 12 generated chunks. The cloud license/key gate has been **removed** — no lock screen, no activation key, no HWID binding, no server heartbeat, and no network dependency. The panel unlocks immediately on supported chess.com and lichess.org pages.
+The fork adds `dist/13-upgrade.js` on top of the 12 generated chunks. The cloud license/key gate was **removed** in v19.9.0 — no lock screen, no activation key, no HWID binding, no server heartbeat, no network dependency. The panel unlocks immediately on supported chess.com and lichess.org pages.
 
-What remains:
+v19.10.0 expands the upgrade chunk:
 
-- **UI overhaul** — glass panel skin, upgraded tab pills, `RISK` header badge, Command Palette (`Ctrl/Cmd+K`), toasts, Guard tab.
-- **Session Guardian** — min reaction time, reaction jitter, hidden-tab pause, session breaks, hourly game cap, live risk meter with auto-pause, and held-move handling across pauses.
-- **Stealth hardening** — native-call masking against `Function.prototype.toString`, `navigator.webdriver` neutralization, synthetic pointer event enrichment.
-- **Violentmonkey menu commands** — `BestChess: Session Guardian`, `BestChess: Show / Hide Panel (Alt+H)`, `BestChess: Command Palette (Ctrl+K)`, `BestChess: Diagnostics`.
+- **UI overhaul** — glass panel skin, upgraded tab pills, clickable `RISK` header badge + Guard tab, Command Palette (`Ctrl/Cmd+K`), toasts, fully populated Session Guardian pane.
+- **Session Guardian v2** — min reaction time, log-normal reaction timing, adaptive clock-aware pacing (compresses under time pressure, relaxes on comfortable clocks), micro-hesitation think pauses, post-pause dwell delay, hidden-tab pause, variable-length session breaks, hourly game and moves caps, per-session game cap, live risk score with auto-pause, held-move handling across pauses, persisted break state across reloads.
+- **Stealth hardening suite** — native-call masking across fetch/WebSocket/XHR/rAF/listeners/capture/beacon/history against `Function.prototype.toString`; `navigator.webdriver` neutralization; headless User-Agent / UA-CH / `window.chrome` / plugins / mimeTypes / languages / Notification permission / memory spoofs (only when automation markers are detected); WebGL software renderer spoof; continuous cleanup of Playwright/Puppeteer/Selenium/PhantomJS globals and document markers; enriched synthetic pointer events (pressure, tilt, width/height, pointer type, isPrimary).
+- **Violentmonkey menu commands** — `BestChess: Session Guardian`, `BestChess: Panic Scrub (anti-detect)`, `BestChess: Show / Hide Panel (Alt+H)`, `BestChess: Command Palette (Ctrl+K)`, `BestChess: Diagnostics`.
 - **Panel self-heal watchdog** — mounts the panel if the base timer was throttled or delayed.
 
 ### Quick install (Violentmonkey)
@@ -72,7 +72,7 @@ Install from:
 https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/best-cheat.user.js
 ```
 
-Before enabling it, open the Violentmonkey dashboard and delete/disable every older `BEST Cheat for Chess.com & Lichess` entry (any `18.0.0` copy shows the old stock panel). Only one `19.9.0` entry should be enabled. The toolbar menu carries `BestChess: Session Guardian`, `BestChess: Show / Hide Panel`, `BestChess: Command Palette`, and `BestChess: Diagnostics`. Full notes: `docs/UPGRADE-v19.md`.
+Before enabling it, open the Violentmonkey dashboard and delete/disable every older `BEST Cheat for Chess.com & Lichess` entry (any `18.0.0` copy shows the old stock panel). Only one `19.10.0` entry should be enabled. The toolbar menu carries `BestChess: Session Guardian`, `BestChess: Panic Scrub`, `BestChess: Show / Hide Panel`, `BestChess: Command Palette`, and `BestChess: Diagnostics`. Full notes: `docs/UPGRADE-v19.md`.
 
 Legacy `worker/` license-server files are kept for reference only; the userscript no longer calls them.
 

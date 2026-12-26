@@ -1,6 +1,6 @@
 // ============================================================================
-// BEST Cheat for Chess.com & Lichess v19.9.0 — 13-upgrade.js
-// UI Overhaul · Session Guardian (anti-ban) · Stealth Hardening · Unlocked
+// BEST Cheat for Chess.com & Lichess v19.10.0 — 13-upgrade.js
+// UI Overhaul · Session Guardian v2 · Anti-Detection Stealth Suite · Unlocked
 // Loads AFTER 01..12 via @require. No edits to the original modules required.
 // ============================================================================
 (function () {
@@ -13,7 +13,7 @@
         return;
     }
 
-    const UPGRADE_VERSION = "19.9.0";
+    const UPGRADE_VERSION = "19.10.0";
 
     // ------------------------------------------------------------------------
     // upgrade/store.js — sync-capable storage + GM-aware JSON HTTP
@@ -24,11 +24,6 @@
                 if (typeof GM_getValue === "function") {
                     const v = GM_getValue(key);
                     if (v !== undefined && v !== null) return v;
-                }
-            } catch (_) {}
-            try {
-                if (typeof GM !== "undefined" && typeof GM.getValue === "function") {
-                    // Async GM.getValue cannot be awaited in sync paths; warm localStorage fallback instead.
                 }
             } catch (_) {}
             try {
@@ -63,27 +58,62 @@
     });
 
     // ------------------------------------------------------------------------
-    // upgrade/guard.js — Session Guardian: pacing, breaks, risk meter, lockout
+    // upgrade/guard.js — Session Guardian v2: adaptive pacing, caps, breaks,
+    // risk meter, persisted breaks, auto-pause, held-move restore
     // ------------------------------------------------------------------------
     __BC.define("upgrade/guard.js", function (module, exports, require) {
         const { gmRead, gmWrite } = require("upgrade/store.js");
         const STORE_KEY = "bcu_guard_v1";
+        const BREAK_KEY = "bcu_guard_break_v1";
 
         const DEFAULTS = {
+            // Pacing
             pauseHidden: true,
             minReactionMs: 180,
             jitterMs: 260,
             jitterRate: 0.25,
+            adaptiveTiming: true,
+            logNormalTiming: true,
+            microHesitationPct: 14,
+            postPauseDwellMs: 900,
+            // Session limits
             breakEnabled: true,
             gamesBeforeBreak: 4,
             breakMinutes: 6,
+            breakVariancePct: 30,
             maxGamesPerHour: 10,
+            maxMovesPerHour: 220,
+            maxGamesPerSession: 0,
             autoPause: true,
             riskPauseAt: 82,
+            // Stealth
             maskNative: true,
             spoofWebdriver: true,
+            spoofHeadlessUA: true,
+            spoofEnv: true,
+            spoofWebgl: true,
+            cleanGlobals: true,
             pointerEnrich: true
         };
+
+        const NUM_LIMITS = {
+            minReactionMs: [0, 2000],
+            jitterMs: [0, 3000],
+            jitterRate: [0, 1],
+            microHesitationPct: [0, 100],
+            postPauseDwellMs: [0, 10000],
+            gamesBeforeBreak: [1, 50],
+            breakMinutes: [1, 120],
+            breakVariancePct: [0, 80],
+            maxGamesPerHour: [0, 60],
+            maxMovesPerHour: [0, 600],
+            maxGamesPerSession: [0, 100],
+            riskPauseAt: [40, 100]
+        };
+        const INT_KEYS = new Set([
+            "gamesBeforeBreak", "breakMinutes", "maxGamesPerHour",
+            "maxMovesPerHour", "maxGamesPerSession", "riskPauseAt", "postPauseDwellMs"
+        ]);
 
         const G = {
             cfg: { ...DEFAULTS },
@@ -94,6 +124,7 @@
             breakUntil: 0,
             breakStartedAt: 0,
             gameCount: 0,
+            sessionGames: 0,
             lastSessionSeq: null,
             samples: [],
             gameStarts: [],
@@ -102,10 +133,14 @@
             prevFen: "",
             prevSide: "",
             turnSeenAt: 0,
+            lastHiddenCountTurn: 0,
             lastRisk: 0,
             lastRiskLevel: "low",
             highRiskSince: 0,
             riskStats: { meanMs: 0, cv: 1, gamesHour: 0, moves: 0 },
+            plan: null,
+            blockedAt: 0,
+            resumedAt: 0,
             subscribers: new Set(),
             _timers: []
         };
@@ -124,13 +159,11 @@
                     }
                 }
             }
-            G.cfg.minReactionMs = clamp(G.cfg.minReactionMs, 0, 2000);
-            G.cfg.jitterMs = clamp(G.cfg.jitterMs, 0, 2000);
-            G.cfg.jitterRate = clamp(G.cfg.jitterRate, 0, 1);
-            G.cfg.gamesBeforeBreak = clamp(Math.round(G.cfg.gamesBeforeBreak), 1, 50);
-            G.cfg.breakMinutes = clamp(Math.round(G.cfg.breakMinutes), 1, 120);
-            G.cfg.maxGamesPerHour = clamp(Math.round(G.cfg.maxGamesPerHour), 0, 60);
-            G.cfg.riskPauseAt = clamp(Math.round(G.cfg.riskPauseAt), 40, 100);
+            for (const [k, [lo, hi]] of Object.entries(NUM_LIMITS)) {
+                let v = Number(G.cfg[k]);
+                if (!Number.isFinite(v)) v = DEFAULTS[k];
+                G.cfg[k] = INT_KEYS.has(k) ? clamp(Math.round(v), lo, hi) : clamp(v, lo, hi);
+            }
         }
 
         function saveCfg() {
@@ -148,6 +181,16 @@
             };
             loadCfg();
             G.lastSessionSeq = G.ctx.state._gameSessionSeq || 0;
+            try {
+                const untilEpoch = Number(gmRead(BREAK_KEY, 0));
+                if (Number.isFinite(untilEpoch) && untilEpoch > Date.now()) {
+                    G.breakUntil = performance.now() + (untilEpoch - Date.now());
+                    G.breakStartedAt = performance.now();
+                    G.pauseReason = "break";
+                } else if (untilEpoch) {
+                    gmWrite(BREAK_KEY, 0);
+                }
+            } catch (_) {}
         }
 
         function emit() {
@@ -162,6 +205,7 @@
             const now = performance.now();
             if (G.breakUntil > now) return false;
             if (G.cfg.maxGamesPerHour > 0 && G.riskStats.gamesHour >= G.cfg.maxGamesPerHour) return false;
+            if (G.cfg.maxGamesPerSession > 0 && G.sessionGames >= G.cfg.maxGamesPerSession) return false;
             return true;
         }
 
@@ -175,6 +219,7 @@
             G.manualPaused = false;
             G.pauseReason = "";
             G.highRiskSince = 0;
+            G.resumedAt = performance.now();
             emit();
         }
 
@@ -183,13 +228,26 @@
             else pause("manual");
         }
 
+        function rollBreakMinutes(minutes) {
+            let mins = clamp(Number(minutes) || 1, 1, 180);
+            const v = G.cfg.breakVariancePct || 0;
+            if (v > 0) {
+                const factor = 1 + (Math.random() * 2 - 1) * (v / 100);
+                mins = Math.max(1, Math.round(mins * factor));
+            }
+            return mins;
+        }
+
         function takeBreak(minutes) {
-            const mins = clamp(Number(minutes) || 5, 1, 180);
-            G.breakUntil = performance.now() + mins * 60000;
-            G.breakStartedAt = performance.now();
+            const mins = rollBreakMinutes(minutes);
+            const now = performance.now();
+            G.breakUntil = now + mins * 60000;
+            G.breakStartedAt = now;
             G.gameCount = 0;
             G.pauseReason = "break";
+            try { gmWrite(BREAK_KEY, Date.now() + mins * 60000); } catch (_) {}
             emit();
+            return mins;
         }
 
         function resetStats() {
@@ -200,14 +258,60 @@
             G.lastRiskLevel = "low";
             G.highRiskSince = 0;
             G.gameCount = 0;
+            G.sessionGames = 0;
             G.breakUntil = 0;
+            G.plan = null;
+            G.blockedAt = 0;
+            G.resumedAt = 0;
             G.riskStats = { meanMs: 0, cv: 1, gamesHour: 0, moves: 0 };
+            try { gmWrite(BREAK_KEY, 0); } catch (_) {}
             emit();
+        }
+
+        // ---- statistical timing helpers -----------------------------------
+        let _spare = null;
+        function gauss() {
+            if (_spare !== null) { const s = _spare; _spare = null; return s; }
+            let u = 0, v = 0;
+            while (u === 0) u = Math.random();
+            while (v === 0) v = Math.random();
+            const mag = Math.sqrt(-2 * Math.log(u));
+            _spare = mag * Math.sin(2 * Math.PI * v);
+            return mag * Math.cos(2 * Math.PI * v);
+        }
+
+        function logNorm(median, sigma) {
+            return median * Math.exp(clamp(sigma, -2, 2) * gauss());
+        }
+
+        function clockScale(st) {
+            if (!G.cfg.adaptiveTiming) return 1;
+            let myMs = null;
+            try {
+                const cfg = require("core/config.js");
+                const clocks = require("analysis/clocks.js").readRawClocks(cfg.getActiveGame?.(), st.lastSeenFEN || "");
+                if (clocks) myMs = st.playingAs === 2 ? clocks.bMs : clocks.wMs;
+            } catch (_) {}
+            if (myMs === null || !Number.isFinite(myMs)) return 1;
+            if (myMs < 12000) return 0.55;
+            if (myMs < 30000) return 0.72;
+            if (myMs < 60000) return 0.88;
+            if (myMs > 180000) return 1.12;
+            return 1;
+        }
+
+        function movesThisHour() {
+            const cutoff = Date.now() - 3600000;
+            let n = 0;
+            for (let i = G.samples.length - 1; i >= 0; i--) {
+                if (G.samples[i].t >= cutoff) n++;
+            }
+            return n;
         }
 
         function recomputeRisk(now) {
             const nowMs = Date.now();
-            G.samples = G.samples.filter((s) => nowMs - s.t < 3600000).slice(-500);
+            G.samples = G.samples.filter((s) => nowMs - s.t < 3600000).slice(-600);
             G.gameStarts = G.gameStarts.filter((t) => nowMs - t < 3600000).slice(-200);
             G.riskStats.gamesHour = G.gameStarts.length;
             G.riskStats.moves = G.samples.length;
@@ -230,6 +334,8 @@
 
             if (G.cfg.maxGamesPerHour > 0 && G.riskStats.gamesHour > G.cfg.maxGamesPerHour) risk += 15;
             if (G.riskStats.gamesHour > 12) risk += 10;
+            if (G.cfg.maxMovesPerHour > 0 && G.riskStats.moves > G.cfg.maxMovesPerHour) risk += 10;
+            if (G.cfg.maxGamesPerSession > 0 && G.sessionGames > G.cfg.maxGamesPerSession) risk += 10;
             if (G.hiddenBlocks > 0) risk += Math.min(12, G.hiddenBlocks * 2);
             const hour = new Date().getHours();
             if (hour >= 0 && hour < 6) risk += 6;
@@ -279,6 +385,7 @@
             if (seq !== G.lastSessionSeq) {
                 if (G.lastSessionSeq !== null && seq > G.lastSessionSeq) {
                     G.gameCount++;
+                    G.sessionGames++;
                     G.gameStarts.push(Date.now());
                     G.hiddenBlocks = 0;
                     if (G.cfg.breakEnabled && G.gameCount >= G.cfg.gamesBeforeBreak && G.breakUntil < now) {
@@ -292,7 +399,9 @@
                 G.breakUntil = 0;
                 G.breakStartedAt = 0;
                 G.gameCount = 0;
+                G.resumedAt = now;
                 if (G.pauseReason === "break") G.pauseReason = "";
+                try { gmWrite(BREAK_KEY, 0); } catch (_) {}
                 emit();
             }
 
@@ -314,6 +423,15 @@
             st._upgHeld = null;
         }
 
+        function delayVerdict(st, now, wait) {
+            if (st && G.turnSeenAt > 0) G.plan = { turn: G.turnSeenAt, untilPerf: now + wait };
+            if (st) {
+                st.moveTargetTime = now + wait;
+                st.calculatedDelay = (wait / 1000).toFixed(2);
+            }
+            return { delay: true, waitMs: wait };
+        }
+
         function beforeMove(move, isManual) {
             if (!G.inited || !G.ctx) return { allow: true };
             try {
@@ -321,48 +439,105 @@
             } catch (_) {}
             if (isManual) return { allow: true };
             const now = performance.now();
-            if (G.breakUntil > now) return { block: true };
+            const st = G.ctx.state;
+
+            if (G.breakUntil > now) {
+                G.blockedAt = G.blockedAt || now;
+                return { block: true, reason: "break" };
+            }
 
             if (G.cfg.pauseHidden && document.hidden) {
                 if (G.lastHiddenCountTurn !== G.turnSeenAt) {
                     G.lastHiddenCountTurn = G.turnSeenAt;
                     G.hiddenBlocks++;
                 }
+                G.blockedAt = G.blockedAt || now;
                 return { block: true, reason: "hidden" };
             }
 
             if (G.manualPaused) {
-                // High-risk auto-pause lifts on its own once the score falls.
-                return { block: true };
+                G.blockedAt = G.blockedAt || now;
+                return { block: true, reason: G.pauseReason || "paused" };
             }
 
             if (G.cfg.maxGamesPerHour > 0 && G.riskStats.gamesHour >= G.cfg.maxGamesPerHour) {
-                return { block: true };
+                G.blockedAt = G.blockedAt || now;
+                return { block: true, reason: "games-hour" };
             }
 
-            const st = G.ctx.state;
-            const since = G.turnSeenAt ? (now - G.turnSeenAt) : Infinity;
-            let wait = 0;
-            if (Number.isFinite(since)) {
-                if (since < G.cfg.minReactionMs) wait += (G.cfg.minReactionMs - since);
-                if (Math.random() < G.cfg.jitterRate) {
-                    wait += Math.round(G.cfg.jitterMs * (0.4 + Math.random() * 1.6));
+            if (G.cfg.maxMovesPerHour > 0 && movesThisHour() >= G.cfg.maxMovesPerHour) {
+                G.blockedAt = G.blockedAt || now;
+                return { block: true, reason: "moves-hour" };
+            }
+
+            if (G.cfg.maxGamesPerSession > 0 && G.sessionGames >= G.cfg.maxGamesPerSession) {
+                if (!G.manualPaused) pause("session-cap");
+                G.blockedAt = G.blockedAt || now;
+                return { block: true, reason: "session-cap" };
+            }
+
+            const turnKey = G.turnSeenAt || 0;
+            let rolled = false;
+            if (G.plan && turnKey > 0 && G.plan.turn === turnKey) {
+                if (now < G.plan.untilPerf) {
+                    const rem = Math.max(1, Math.round(G.plan.untilPerf - now));
+                    st.moveTargetTime = G.plan.untilPerf;
+                    st.calculatedDelay = (rem / 1000).toFixed(2);
+                    return { delay: true, waitMs: rem };
                 }
-            } else if (G.cfg.minReactionMs > 0 && G.cfg.jitterRate > 0 && Math.random() < G.cfg.jitterRate * 0.5) {
-                wait += Math.round(G.cfg.jitterMs * (0.3 + Math.random() * 0.8));
+                rolled = true;
+                G.plan = null;
+            }
+
+            let wait = 0;
+            const dwellMs = G.cfg.postPauseDwellMs || 0;
+            if (dwellMs > 0) {
+                if (G.resumedAt) {
+                    const rem = G.resumedAt + dwellMs - now;
+                    if (rem > 0) wait = Math.max(wait, rem);
+                    else G.resumedAt = 0;
+                }
+                if (G.blockedAt) {
+                    const rem = G.blockedAt + dwellMs - now;
+                    if (rem > 0) wait = Math.max(wait, rem);
+                    else G.blockedAt = 0;
+                }
+            }
+
+            const scale = clockScale(st);
+            const since = G.turnSeenAt ? (now - G.turnSeenAt) : Infinity;
+            if (Number.isFinite(since)) {
+                if (!rolled) {
+                    let floor = G.cfg.minReactionMs * scale;
+                    if (G.cfg.logNormalTiming) floor *= clamp(logNorm(1, 0.28), 0.35, 2.6);
+                    if (since < floor) wait += Math.round(floor - since);
+                    if (Math.random() < G.cfg.jitterRate) {
+                        let j = G.cfg.jitterMs;
+                        if (j > 0) {
+                            j = G.cfg.logNormalTiming ? logNorm(j, 0.45) : j * (0.4 + Math.random() * 1.6);
+                            wait += Math.round(clamp(j, 0, 4000));
+                        }
+                    }
+                    const microPct = G.cfg.microHesitationPct || 0;
+                    if (microPct > 0 && Math.random() < microPct / 100) {
+                        wait += Math.round(350 + Math.random() * 1050);
+                    }
+                }
             }
 
             if (wait > 0) {
-                st.moveTargetTime = now + wait;
-                st.calculatedDelay = (wait / 1000).toFixed(2);
-                return { delay: true, waitMs: wait };
+                wait = Math.max(1, Math.round(wait));
+                return delayVerdict(st, now, wait);
             }
 
-            if (Number.isFinite(since)) {
+            if (Number.isFinite(since) && since > 0) {
                 G.samples.push({ t: Date.now(), ms: Math.round(since) });
                 if (G.samples.length > 600) G.samples.shift();
             }
             G.turnSeenAt = 0;
+            G.plan = null;
+            G.blockedAt = 0;
+            G.resumedAt = 0;
             return { allow: true };
         }
 
@@ -376,6 +551,8 @@
                 cv: G.riskStats.cv,
                 gamesHour: G.riskStats.gamesHour,
                 moves: G.riskStats.moves,
+                movesHour: movesThisHour(),
+                sessionGames: G.sessionGames,
                 hiddenBlocks: G.hiddenBlocks,
                 paused: G.manualPaused,
                 pauseReason: G.pauseReason,
@@ -393,18 +570,20 @@
         function startTimers() {
             if (G._timers.length) return;
             G._timers.push(setInterval(tick, 500));
-            setInterval(() => emit(), 1500);
+            G._timers.push(setInterval(() => emit(), 1500));
         }
 
         Object.assign(exports, {
             G,
             DEFAULTS,
+            NUM_LIMITS,
             init,
             saveCfg,
             togglePause,
             pause,
             resume,
             takeBreak,
+            rollBreakMinutes,
             resetStats,
             beforeMove,
             canAutomate,
@@ -412,23 +591,50 @@
             subscribe,
             startTimers,
             emit,
-            clamp
+            clamp,
+            gauss,
+            logNorm
         });
     });
 
+
     // ------------------------------------------------------------------------
-    // upgrade/stealth.js — native-call masking, webdriver spoof, pointer enrichment
+    // upgrade/stealth.js — native-call masking, headless fingerprint scrub,
+    // automation globals cleanup, WebGL vendor spoof, pointer enrichment
     // ------------------------------------------------------------------------
     __BC.define("upgrade/stealth.js", function (module, exports, require) {
         const nativeMap = new WeakMap();
         const installed = {
             nativeMask: false,
             webdriver: false,
+            env: false,
+            webgl: false,
+            globals: false,
             pointer: false
         };
+        const scrubStats = { removed: 0, runs: 0, lastAt: 0 };
+        let detectedMarker = { active: false, webdriver: false, headlessUA: false, pluginsMissing: false };
+        let scrubTimer = null;
+        let envInstalledWithActive = false;
+
+        const AUTOMATION_GLOBALS = [
+            "__playwright", "_playwright", "__pw_manual", "__pw_inspect",
+            "domAutomation", "domAutomationController",
+            "_Selenium_IDE_Recorder", "_selenium", "__selenium_unwrapped",
+            "__webdriver_evaluate", "__selenium_evaluate", "__fxdriver_evaluate",
+            "__driver_evaluate", "__webdriver_unwrapped", "__driver_unwrapped",
+            "__fxdriver_unwrapped", "_phantom", "callPhantom", "__phantomas",
+            "__nightmare", "__puppeteer_evaluation_script__"
+        ];
+        const AUTOMATION_GLOBAL_RE = /^(?:__playwright|__pw_|__webdriver_|__selenium_|__driver_|__fxdriver_|__puppeteer_|cdc_|\$cdc_|\$wdc_|_phantom$|callPhantom$|domAutomation|_Selenium_IDE_Recorder|__nightmare)/;
+        const DOC_AUTOMATION_RE = /^\$?(?:cdc_|wdc_)|^__(?:playwright|pw_|webdriver_|selenium_|driver_|fxdriver_|puppeteer_)/i;
 
         function cfg() {
             try { return require("upgrade/guard.js").G.cfg; } catch (_) { return {}; }
+        }
+
+        function cfgMod() {
+            return require("core/config.js");
         }
 
         function nativeText(name) {
@@ -440,17 +646,38 @@
             try {
                 const cleanName = name || fn.name || "anonymous";
                 nativeMap.set(fn, nativeText(cleanName));
-                Object.defineProperty(fn, "name", { value: cleanName, configurable: true });
+                if (/^get /.test(cleanName)) {
+                    try { Object.defineProperty(fn, "name", { value: cleanName.slice(4), configurable: true }); } catch (_) {}
+                } else {
+                    try { Object.defineProperty(fn, "name", { value: cleanName, configurable: true }); } catch (_) {}
+                }
             } catch (_) {}
             return fn;
+        }
+
+        function detectAutomation() {
+            const out = { active: false, webdriver: false, headlessUA: false, pluginsMissing: false };
+            try {
+                const p = cfgMod()._pageWin;
+                const nav = p && p.navigator;
+                if (!nav) return out;
+                const ua = String(nav.userAgent || "");
+                out.webdriver = nav.webdriver === true;
+                out.headlessUA = /HeadlessChrome|Headless/i.test(ua);
+                const pluginCount = nav.plugins ? Number(nav.plugins.length) || 0 : 0;
+                out.pluginsMissing = /Chrome\//.test(ua) && pluginCount === 0;
+                out.active = Boolean(out.webdriver || out.headlessUA || out.pluginsMissing);
+            } catch (_) {}
+            return out;
         }
 
         function installNativeMask() {
             if (installed.nativeMask) return;
             installed.nativeMask = true;
             try {
-                const pageWin = require("core/config.js")._pageWin;
-                const assignPageFn = require("core/config.js").assignPageFn;
+                const mod = cfgMod();
+                const pageWin = mod._pageWin;
+                const assignPageFn = mod.assignPageFn;
                 const targets = [
                     [pageWin, "requestAnimationFrame", "requestAnimationFrame"],
                     [pageWin, "cancelAnimationFrame", "cancelAnimationFrame"],
@@ -458,10 +685,15 @@
                     [pageWin.WebSocket && pageWin.WebSocket.prototype, "send", "send"],
                     [pageWin.XMLHttpRequest && pageWin.XMLHttpRequest.prototype, "open", "open"],
                     [pageWin.XMLHttpRequest && pageWin.XMLHttpRequest.prototype, "send", "send"],
+                    [pageWin.XMLHttpRequest && pageWin.XMLHttpRequest.prototype, "setRequestHeader", "setRequestHeader"],
                     [pageWin.EventTarget && pageWin.EventTarget.prototype, "addEventListener", "addEventListener"],
                     [pageWin.EventTarget && pageWin.EventTarget.prototype, "removeEventListener", "removeEventListener"],
+                    [pageWin.EventTarget && pageWin.EventTarget.prototype, "dispatchEvent", "dispatchEvent"],
                     [pageWin.Element && pageWin.Element.prototype, "setPointerCapture", "setPointerCapture"],
-                    [pageWin.Element && pageWin.Element.prototype, "releasePointerCapture", "releasePointerCapture"]
+                    [pageWin.Element && pageWin.Element.prototype, "releasePointerCapture", "releasePointerCapture"],
+                    [pageWin.Navigator && pageWin.Navigator.prototype, "sendBeacon", "sendBeacon"],
+                    [pageWin.History && pageWin.History.prototype, "pushState", "pushState"],
+                    [pageWin.History && pageWin.History.prototype, "replaceState", "replaceState"]
                 ];
                 for (const [owner, prop, name] of targets) {
                     if (!owner || typeof owner[prop] !== "function") continue;
@@ -489,25 +721,348 @@
                         Object.defineProperty(wrappedToString, "__upgCloaked", { value: true, enumerable: false, configurable: false });
                     } catch (_) {}
                     nativeMap.set(wrappedToString, nativeText("toString"));
+                    markNative(origToString, "toString");
                     assignPageFn(pageFP, "toString", wrappedToString);
                 }
             } catch (_) {}
+        }
+
+        function defineGetter(proto, prop, getter, label) {
+            try {
+                const desc = Object.getOwnPropertyDescriptor(proto, prop);
+                markNative(getter, label || ("get " + prop));
+                Object.defineProperty(proto, prop, {
+                    configurable: true,
+                    enumerable: desc ? Boolean(desc.enumerable) : true,
+                    get: getter
+                });
+                return true;
+            } catch (_) {
+                return false;
+            }
         }
 
         function installWebdriverSpoof() {
             if (installed.webdriver) return;
             installed.webdriver = true;
             try {
-                const pageWin = require("core/config.js")._pageWin;
-                const navProto = pageWin.Navigator && pageWin.Navigator.prototype;
+                const p = cfgMod()._pageWin;
+                const navProto = p.Navigator && p.Navigator.prototype;
                 if (!navProto) return;
-                const desc = Object.getOwnPropertyDescriptor(navProto, "webdriver");
-                const current = desc && typeof desc.get === "function" ? (() => { try { return desc.get.call(navigator); } catch (_) { return false; } })() : navigator.webdriver;
+                let current = null;
+                try { current = p.navigator.webdriver; } catch (_) {}
                 if (current !== true) return;
-                Object.defineProperty(navProto, "webdriver", {
-                    get: () => false,
-                    configurable: true
+                defineGetter(navProto, "webdriver", function () { return false; });
+            } catch (_) {}
+        }
+
+        function makePluginObject(p, name, filename, description, mimeType, mimeDescription) {
+            const plugin = {};
+            const mime = {
+                type: mimeType,
+                suffixes: "pdf",
+                description: mimeDescription
+            };
+            plugin.name = name;
+            plugin.filename = filename;
+            plugin.description = description;
+            plugin.length = 1;
+            plugin[0] = mime;
+            plugin.item = function item(i) { return Number(i) === 0 ? mime : null; };
+            plugin.namedItem = function namedItem(n) { return n === mime.type ? mime : null; };
+            mime.enabledPlugin = plugin;
+            return { plugin, mime };
+        }
+
+        function buildFakePluginLists(p) {
+            const specs = [
+                ["PDF Viewer", "internal-pdf-viewer", "Portable Document Format", "application/pdf"],
+                ["Chrome PDF Viewer", "internal-pdf-viewer", "Portable Document Format", "application/pdf"],
+                ["Chromium PDF Viewer", "internal-pdf-viewer", "Portable Document Format", "application/pdf"],
+                ["Microsoft Edge PDF Viewer", "internal-pdf-viewer", "Portable Document Format", "application/pdf"],
+                ["WebKit built-in PDF", "internal-pdf-viewer", "Portable Document Format", "application/pdf"]
+            ];
+            const plugins = [];
+            let firstMime = null;
+            for (const s of specs) {
+                const made = makePluginObject(p, s[0], s[1], s[2], s[3], s[2]);
+                plugins.push(made.plugin);
+                if (!firstMime) firstMime = made.mime;
+            }
+            const mime2 = { type: "text/pdf", suffixes: "pdf", description: "Portable Document Format", enabledPlugin: plugins[0] };
+            const mimes = [firstMime, mime2];
+            const makeList = (items, protoOwner, isMime) => {
+                let list;
+                try { list = Object.create(protoOwner && protoOwner.prototype ? protoOwner.prototype : Object.prototype); }
+                catch (_) { list = {}; }
+                items.forEach((it, i) => {
+                    try { Object.defineProperty(list, i, { value: it, enumerable: true, configurable: true }); } catch (_) { list[i] = it; }
+                    const key = isMime ? it.type : it.name;
+                    if (key) try { Object.defineProperty(list, key, { value: it, enumerable: false, configurable: true }); } catch (_) {}
                 });
+                const defs = {
+                    length: { value: items.length, enumerable: false, configurable: true },
+                    item: { value: function item(i) { return items[Number(i) || 0] || null; }, enumerable: false, configurable: true },
+                    namedItem: { value: function namedItem(n) { return items.find((it) => (isMime ? it.type : it.name) === n) || null; }, enumerable: false, configurable: true },
+                    refresh: { value: function refresh() {}, enumerable: false, configurable: true }
+                };
+                for (const [k, d] of Object.entries(defs)) {
+                    try { Object.defineProperty(list, k, d); } catch (_) {}
+                }
+                return list;
+            };
+            return {
+                plugins: makeList(plugins, p.PluginArray, false),
+                mimeTypes: makeList(mimes, p.MimeTypeArray, true)
+            };
+        }
+
+        function installEnvSpoof(marker) {
+            if (installed.env) return;
+            installed.env = true;
+            const markerNow = marker || detectedMarker || detectAutomation();
+            if (!markerNow || !markerNow.active) return;
+            envInstalledWithActive = true;
+            try {
+                const p = cfgMod()._pageWin;
+                const nav = p.navigator;
+                const navProto = p.Navigator && p.Navigator.prototype;
+                if (!nav || !navProto) return;
+
+                if (markerNow.headlessUA) {
+                    const uaDesc = Object.getOwnPropertyDescriptor(navProto, "userAgent");
+                    const avDesc = Object.getOwnPropertyDescriptor(navProto, "appVersion");
+                    const cleanUA = (s) => String(s || "").replace(/HeadlessChrome/g, "Chrome").replace(/Headless/g, "");
+                    if (uaDesc && typeof uaDesc.get === "function") {
+                        const origUAGet = uaDesc.get;
+                        defineGetter(navProto, "userAgent", function () {
+                            try { return cleanUA(origUAGet.call(nav)); } catch (_) { return cleanUA(nav.userAgent); }
+                        }, "get userAgent");
+                    }
+                    if (avDesc && typeof avDesc.get === "function") {
+                        const origAVGet = avDesc.get;
+                        defineGetter(navProto, "appVersion", function () {
+                            try { return cleanUA(origAVGet.call(nav)); } catch (_) { return cleanUA(nav.appVersion); }
+                        }, "get appVersion");
+                    }
+                    try {
+                        const uadDesc = Object.getOwnPropertyDescriptor(navProto, "userAgentData");
+                        const uad = nav.userAgentData;
+                        if (uadDesc && typeof uadDesc.get === "function" && uad && Array.isArray(uad.brands)) {
+                            const origUAD = uadDesc.get;
+                            defineGetter(navProto, "userAgentData", function () {
+                                const data = origUAD.call(nav);
+                                try {
+                                    const brands = data.brands.map((b) => ({ brand: String(b.brand || "").replace(/HeadlessChrome/g, "Google Chrome"), version: b.version }));
+                                    const full = Array.isArray(data.fullVersionList) ? data.fullVersionList.map((b) => ({ brand: String(b.brand || "").replace(/HeadlessChrome/g, "Google Chrome"), version: b.version })) : undefined;
+                                    const clone = { brands, mobile: data.mobile, platform: data.platform };
+                                    if (full) clone.fullVersionList = full;
+                                    Object.defineProperty(clone, "getHighEntropyValues", {
+                                        value: function getHighEntropyValues(hints) {
+                                            return data.getHighEntropyValues(hints).then((res) => {
+                                                try {
+                                                    if (Array.isArray(res.brands)) res.brands = res.brands.map((b) => ({ brand: String(b.brand || "").replace(/HeadlessChrome/g, "Google Chrome"), version: b.version }));
+                                                    if (Array.isArray(res.fullVersionList)) res.fullVersionList = res.fullVersionList.map((b) => ({ brand: String(b.brand || "").replace(/HeadlessChrome/g, "Google Chrome"), version: b.version }));
+                                                } catch (_) {}
+                                                return res;
+                                            });
+                                        },
+                                        enumerable: false,
+                                        configurable: true
+                                    });
+                                    return clone;
+                                } catch (_) { return data; }
+                            }, "get userAgentData");
+                        }
+                    } catch (_) {}
+                }
+
+                try {
+                    if (!Array.isArray(nav.languages) || nav.languages.length === 0) {
+                        const langs = Object.freeze(["en-US", "en"]);
+                        defineGetter(navProto, "languages", function () { return langs; });
+                        const langDesc = Object.getOwnPropertyDescriptor(navProto, "language");
+                        if (!langDesc || nav.language !== "en-US") {
+                            defineGetter(navProto, "language", function () { return "en-US"; });
+                        }
+                    }
+                } catch (_) {}
+
+                try {
+                    const pluginCount = nav.plugins ? nav.plugins.length : 0;
+                    const mimeCount = nav.mimeTypes ? nav.mimeTypes.length : 0;
+                    if (pluginCount === 0 || mimeCount === 0) {
+                        const fake = buildFakePluginLists(p);
+                        if (pluginCount === 0) defineGetter(navProto, "plugins", function () { return fake.plugins; });
+                        if (mimeCount === 0) defineGetter(navProto, "mimeTypes", function () { return fake.mimeTypes; });
+                    }
+                } catch (_) {}
+
+                try {
+                    if (nav.deviceMemory === undefined) {
+                        defineGetter(navProto, "deviceMemory", function () { return 8; });
+                    }
+                    const hc = Number(nav.hardwareConcurrency) || 0;
+                    if (hc < 2) {
+                        defineGetter(navProto, "hardwareConcurrency", function () { return 8; });
+                    }
+                } catch (_) {}
+
+                try {
+                    if (!p.chrome || typeof p.chrome !== "object") {
+                        const nowSec = () => performance.now() / 1000;
+                        const chromeObj = {
+                            app: {
+                                isInstalled: false,
+                                InstallState: { DISABLED: "disabled", INSTALLED: "installed", NOT_INSTALLED: "not_installed" },
+                                RunningState: { CANNOT_RUN: "cannot_run", READY_TO_RUN: "ready_to_run", RUNNING: "running" }
+                            },
+                            runtime: {},
+                            csi: function csi() {
+                                const n = performance.now();
+                                return { onloadT: n, startE: 0, pageT: n, tran: 15 };
+                            },
+                            loadTimes: function loadTimes() {
+                                const n = nowSec();
+                                return {
+                                    requestTime: n, startLoadTime: n, commitLoadTime: n,
+                                    finishDocumentLoadTime: n, finishLoadTime: n,
+                                    firstPaintTime: n, firstPaintAfterLoadTime: 0,
+                                    navigationType: "Other", wasFetchedViaSpdy: true,
+                                    wasNpnNegotiated: true, npnNegotiatedProtocol: "h2",
+                                    wasAlternateProtocolAvailable: false, connectionInfo: "h2"
+                                };
+                            }
+                        };
+                        markNative(chromeObj.csi, "csi");
+                        markNative(chromeObj.loadTimes, "loadTimes");
+                        try {
+                            Object.defineProperty(p, "chrome", {
+                                value: chromeObj, writable: true, enumerable: true, configurable: true
+                            });
+                        } catch (_) {}
+                    }
+                } catch (_) {}
+
+                try {
+                    const N = p.Notification;
+                    if (N) {
+                        const permDesc = Object.getOwnPropertyDescriptor(N, "permission");
+                        const curPerm = (() => { try { return permDesc && permDesc.get ? permDesc.get.call(N) : N.permission; } catch (_) { return null; } })();
+                        if (curPerm === "denied") {
+                            defineGetter(N, "permission", function () { return "default"; }, "get permission");
+                        }
+                    }
+                } catch (_) {}
+
+                try {
+                    const permProto = p.Permissions && p.Permissions.prototype;
+                    const origQuery = permProto && permProto.query;
+                    if (typeof origQuery === "function" && !origQuery.__upgCloaked) {
+                        const wrappedQuery = function query(desc) {
+                            const pr = origQuery.call(this, desc);
+                            try {
+                                if (!desc || desc.name !== "notifications") return pr;
+                                return Promise.resolve(pr).then((st) => {
+                                    try {
+                                        if (st && st.state === "denied") {
+                                            const Prox = p.Proxy || Proxy;
+                                            return new Prox(st, {
+                                                get(t, prop) {
+                                                    if (prop === "state") return "default";
+                                                    const v = Reflect.get(t, prop, t);
+                                                    return typeof v === "function" ? v.bind(t) : v;
+                                                }
+                                            });
+                                        }
+                                    } catch (_) {}
+                                    return st;
+                                });
+                            } catch (_) { return pr; }
+                        };
+                        try {
+                            Object.defineProperty(wrappedQuery, "__upgCloaked", { value: true, enumerable: false, configurable: false });
+                        } catch (_) {}
+                        markNative(wrappedQuery, "query");
+                        cfgMod().assignPageFn(permProto, "query", wrappedQuery);
+                    }
+                } catch (_) {}
+            } catch (_) {}
+        }
+
+        function installWebglSpoof() {
+            if (installed.webgl) return;
+            installed.webgl = true;
+            try {
+                const p = cfgMod()._pageWin;
+                const SPOOF_VENDOR = "Google Inc. (Intel)";
+                const SPOOF_RENDERER = "ANGLE (Intel, Intel(R) UHD Graphics 620 Direct3D11 vs_5_0 ps_5_0, D3D11)";
+                const softwareRe = /swiftshader|llvmpipe|softpipe|software|basic render|microsoft basic|mesa offscreen|test driver/i;
+                for (const ctorName of ["WebGLRenderingContext", "WebGL2RenderingContext"]) {
+                    const ctor = p[ctorName];
+                    const proto = ctor && ctor.prototype;
+                    const orig = proto && proto.getParameter;
+                    if (typeof orig !== "function" || orig.__upgCloaked) continue;
+                    const wrapped = function getParameter(param) {
+                        const val = orig.call(this, param);
+                        if (typeof val === "string" && softwareRe.test(val)) {
+                            if (param === 37445 || param === 7936) return SPOOF_VENDOR;
+                            if (param === 37446 || param === 7937) return SPOOF_RENDERER;
+                            return SPOOF_RENDERER;
+                        }
+                        return val;
+                    };
+                    try {
+                        Object.defineProperty(wrapped, "__upgCloaked", { value: true, enumerable: false, configurable: false });
+                    } catch (_) {}
+                    markNative(wrapped, "getParameter");
+                    cfgMod().assignPageFn(proto, "getParameter", wrapped);
+                }
+            } catch (_) {}
+        }
+
+        function scrubNow() {
+            let removed = 0;
+            try {
+                const p = cfgMod()._pageWin;
+                if (!p) return 0;
+                let keys = [];
+                try { keys = Object.getOwnPropertyNames(p); } catch (_) {}
+                for (const k of keys) {
+                    const exact = AUTOMATION_GLOBALS.includes(k);
+                    if (!exact && !AUTOMATION_GLOBAL_RE.test(k)) continue;
+                    let gone = false;
+                    try { gone = delete p[k]; } catch (_) {}
+                    if (!gone) {
+                        try { p[k] = undefined; } catch (_) {}
+                    }
+                    try {
+                        if (!(k in p) || p[k] === undefined) removed++;
+                    } catch (_) {}
+                }
+                try {
+                    const doc = p.document;
+                    if (doc) {
+                        const dkeys = Object.getOwnPropertyNames(doc);
+                        for (const k of dkeys) {
+                            if (!DOC_AUTOMATION_RE.test(k)) continue;
+                            try { if (delete doc[k]) removed++; } catch (_) {}
+                        }
+                    }
+                } catch (_) {}
+            } catch (_) {}
+            scrubStats.removed += removed;
+            scrubStats.runs++;
+            scrubStats.lastAt = Date.now();
+            return removed;
+        }
+
+        function installGlobalScrub() {
+            if (installed.globals) return;
+            installed.globals = true;
+            scrubNow();
+            try {
+                if (!scrubTimer) scrubTimer = setInterval(() => { try { scrubNow(); } catch (_) {} }, 2500);
             } catch (_) {}
         }
 
@@ -521,6 +1076,7 @@
             installed.pointer = true;
             const origPointer = SimCursor.createPointerEvent;
             const origMouse = SimCursor.createMouseEvent;
+            const origMove = SimCursor.makeMouseInit;
             if (typeof origPointer === "function") {
                 const wrapped = function createPointerEvent(type, init = {}) {
                     let safeInit = init;
@@ -539,6 +1095,7 @@
                             tangentialPressure: 0,
                             tiltX: Math.round((seed * 2 - 1) * 2),
                             tiltY: Math.round(((seed * 7) % 1) * 4 - 2),
+                            twist: 0,
                             ...init
                         };
                     }
@@ -549,34 +1106,101 @@
             }
             if (typeof origMouse === "function") {
                 const wrappedMouse = function createMouseEvent(type, init = {}) {
-                    return origMouse.call(this, type, init);
+                    let safeInit = init;
+                    if (cfg().pointerEnrich !== false && init && typeof init === "object") {
+                        const btns = Number(init.buttons) || 0;
+                        safeInit = { ...init, button: type === "mousemove" ? (init.button ?? 0) : (init.button ?? 0), buttons: btns };
+                    }
+                    return origMouse.call(this, type, safeInit);
                 };
                 markNative(wrappedMouse, "createMouseEvent");
                 SimCursor.createMouseEvent = wrappedMouse;
             }
+            if (typeof origMove === "function") {
+                const wrappedMove = function makeMouseInit(x, y, buttons, bubble) {
+                    const base = origMove.call(this, x, y, buttons, bubble);
+                    if (cfg().pointerEnrich === false || !base) return base;
+                    const seed = getPointSeed(x, y);
+                    return {
+                        ...base,
+                        screenX: Math.round((base.screenX || 0) + (seed - 0.5) * 2),
+                        screenY: Math.round((base.screenY || 0) + (seed * 3 % 1 - 0.5) * 2)
+                    };
+                };
+                markNative(wrappedMove, "makeMouseInit");
+                SimCursor.makeMouseInit = wrappedMove;
+            }
+        }
+
+        function hardScrub() {
+            const fresh = detectAutomation();
+            if (fresh.active) detectedMarker = fresh;
+            // Panic path: re-run every sanitizer now so late page markers are stripped.
+            try { installNativeMask(); } catch (_) {}
+            try { installWebdriverSpoof(); } catch (_) {}
+            if ((fresh.active || (detectedMarker && detectedMarker.active)) && !envInstalledWithActive) {
+                installed.env = false;
+                installEnvSpoof(fresh.active ? fresh : detectedMarker);
+            }
+            try { installWebglSpoof(); } catch (_) {}
+            try { installGlobalScrub(); } catch (_) {}
+            const removed = scrubNow();
+            return { removed, stats: { ...scrubStats } };
+        }
+
+        function getStealthStatus() {
+            return {
+                enabled: {
+                    maskNative: cfg().maskNative !== false,
+                    spoofWebdriver: cfg().spoofWebdriver !== false,
+                    spoofHeadlessUA: cfg().spoofHeadlessUA !== false,
+                    spoofEnv: cfg().spoofEnv !== false,
+                    spoofWebgl: cfg().spoofWebgl !== false,
+                    cleanGlobals: cfg().cleanGlobals !== false,
+                    pointerEnrich: cfg().pointerEnrich !== false
+                },
+                installed: { ...installed },
+                marker: { ...detectedMarker },
+                scrub: { ...scrubStats }
+            };
         }
 
         function install(requireRef) {
+            detectedMarker = detectAutomation();
             const c = cfg();
             if (c.maskNative !== false) installNativeMask();
             if (c.spoofWebdriver !== false) installWebdriverSpoof();
+            if (c.spoofHeadlessUA !== false || c.spoofEnv !== false) {
+                if (detectedMarker.active) installEnvSpoof(detectedMarker);
+                else installed.env = true;
+            }
+            if (c.spoofWebgl !== false) installWebglSpoof();
+            if (c.cleanGlobals !== false) installGlobalScrub();
         }
 
         Object.assign(exports, {
             install,
             installNativeMask,
             installWebdriverSpoof,
+            installEnvSpoof,
+            installWebglSpoof,
+            installGlobalScrub,
+            scrubNow,
+            hardScrub,
             enrichSimCursor,
+            getStealthStatus,
+            detectAutomation,
             markNative
         });
     });
 
+
     // ------------------------------------------------------------------------
-    // upgrade/ui-skin.js — modern skin, Guard pane, command palette
+    // upgrade/ui-skin.js — modern skin, Guard v2 pane, stealth suite, palette
     // ------------------------------------------------------------------------
     __BC.define("upgrade/ui-skin.js", function (module, exports, require) {
         const CSS = `
-/* ===== BestChess v19 Upgrade Skin ===== */
+/* ===== BestChess v19.10 Upgrade Skin ===== */
 #enginePanel {
     --upg-accent: var(--adv-accent, #58a6ff);
     --upg-good: #3fb950;
@@ -664,7 +1288,7 @@
     border: 1px solid rgba(255,255,255,0.09);
     border-radius: 12px;
     padding: 10px;
-    display: flex; flex-direction: column; gap: 8px;
+    display: flex; flex-direction: column; gap: 7px;
     box-shadow: 0 6px 18px -10px rgba(0,0,0,0.6) inset;
 }
 .upg-card-title { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.07em; color: var(--bot-t-sec, #8b949e); }
@@ -676,7 +1300,7 @@
 .upg-risk-meta { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10.5px; color: var(--bot-t-sec, #8b949e); }
 .upg-risk-meta b { color: var(--bot-t, #f0f6fc); font-family: ui-monospace, monospace; font-weight: 700; }
 .upg-grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px 8px; }
-.upg-field { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--bot-t-sec, #8b949e); font-weight: 600; }
+.upg-field { display: flex; flex-direction: column; gap: 3px; font-size: 10.5px; color: var(--bot-t-sec, #8b949e); font-weight: 600; min-width: 0; }
 .upg-field input, .upg-field select {
     width: 100%;
     height: 26px !important;
@@ -687,6 +1311,7 @@
     color: var(--bot-t, #f0f6fc) !important;
     font-size: 11.5px !important;
     outline: none;
+    box-sizing: border-box;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
 }
 .upg-field input:focus { border-color: var(--upg-accent) !important; box-shadow: 0 0 0 2px rgba(88,166,255,0.18); }
@@ -694,7 +1319,7 @@
 .upg-toggle {
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     font-size: 11.5px; font-weight: 600; color: var(--bot-t, #f0f6fc);
-    cursor: pointer; user-select: none; padding: 2px 0;
+    cursor: pointer; user-select: none; padding: 1px 0;
 }
 .upg-toggle input { position: absolute; opacity: 0; pointer-events: none; }
 .upg-toggle i {
@@ -758,18 +1383,16 @@
     background: transparent; color: #f0f6fc; font-size: 13.5px;
     border-bottom: 1px solid rgba(255,255,255,0.08); box-sizing: border-box;
 }
-.upg-pal-list { max-height: 280px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
+.upg-pal-list { max-height: 300px; overflow-y: auto; padding: 6px; display: flex; flex-direction: column; gap: 2px; }
 .upg-pal-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px; border-radius: 8px; font-size: 12px; cursor: pointer; color: #dfe6ee; }
 .upg-pal-item small { color: #8b949e; font-size: 10px; }
 .upg-pal-item.active, .upg-pal-item:hover { background: rgba(88,166,255,0.18); color: #fff; }
 .upg-pal-foot { display: flex; gap: 14px; padding: 7px 12px; border-top: 1px solid rgba(255,255,255,0.07); font-size: 10px; color: #8b949e; }
 `;
-        // (closing backtick on next line keeps the CSS template readable)
 
         let installedRefs = null;
         let palIndex = 0;
         let palFiltered = [];
-        let toastTimer = null;
 
         function toast(msg, kind) {
             if (!installedRefs) return;
@@ -801,13 +1424,20 @@
             });
         }
 
-        function setPanelTab(tab) {
+        function getPanel() {
             const { state } = require("core/state.js");
-            const panel = state.ui?.panel;
-            if (!panel) return;
+            return { state, panel: state.ui?.panel, shadow: state.shadow };
+        }
+
+        function setPanelTab(tab) {
+            const { state, panel, shadow } = getPanel();
+            if (!panel || !shadow) return;
+            const cur = panel.dataset.tab || state.activeMainTab || "engine";
+            if (tab === "guard" && cur !== "guard") {
+                state._upgLastMainTab = (cur === "features" ? "features" : "engine");
+            }
             state.activeMainTab = tab;
             panel.dataset.tab = tab;
-            const shadow = state.shadow;
             const map = { engine: "tabEngine", features: "tabFeatures", guard: "upgTabGuard" };
             for (const [k, id] of Object.entries(map)) {
                 const el = shadow.getElementById(id);
@@ -815,10 +1445,16 @@
             }
         }
 
+        function toggleGuardTab() {
+            const { panel } = getPanel();
+            if (!panel) return;
+            const { state } = getPanel();
+            if (panel.dataset.tab === "guard") setPanelTab(state._upgLastMainTab || "engine");
+            else setPanelTab("guard");
+        }
+
         function syncTabButtons() {
-            const { state } = require("core/state.js");
-            const shadow = state.shadow;
-            const panel = state.ui?.panel;
+            const { state, panel, shadow } = getPanel();
             if (!shadow || !panel) return;
             const tab = panel.dataset.tab || state.activeMainTab || "engine";
             const map = { engine: "tabEngine", features: "tabFeatures", guard: "upgTabGuard" };
@@ -831,70 +1467,95 @@
         function refreshGuardUI() {
             if (!installedRefs) return;
             const r = installedRefs;
-            const { state, settings } = require("core/state.js");
+            const { state } = require("core/state.js");
             const guard = require("upgrade/guard.js");
+            const stealth = require("upgrade/stealth.js");
             const s = guard.getStatus();
             const c = s.cfg;
 
+            if (r.guardPane) {
+                r.riskNum.textContent = s.risk;
+                r.riskFill.style.width = Math.max(3, s.risk) + "%";
+                const riskColor = s.level === "high" ? "#f85149" : (s.level === "medium" ? "#d29922" : "#3fb950");
+                r.riskNum.style.color = riskColor;
+                r.statMean.textContent = s.meanMs ? (s.meanMs + " ms") : "–";
+                r.statCv.textContent = s.moves >= 5 ? s.cv.toFixed(2) : "–";
+                r.statGph.textContent = s.gamesHour + (c.maxGamesPerHour > 0 ? " / " + c.maxGamesPerHour : "");
+                r.statMph.textContent = s.movesHour + (c.maxMovesPerHour > 0 ? " / " + c.maxMovesPerHour : "");
+                r.statSess.textContent = s.sessionGames + (c.maxGamesPerSession > 0 ? " / " + c.maxGamesPerSession : "");
+                r.statBlocked.textContent = s.hiddenBlocks;
+
+                let detail = "Active";
+                let pillClass = "upg-pill upg-pill-good";
+                let pillText = "Active";
+                if (s.breakActive) {
+                    detail = "Break · " + fmtDuration(s.breakRemainingMs);
+                    pillClass = "upg-pill upg-pill-warn";
+                    pillText = "Break";
+                } else if (s.paused) {
+                    const whyMap = { risk: "Auto-paused (risk)", "session-cap": "Paused (session cap)", manual: "Paused" };
+                    detail = whyMap[s.pauseReason] || "Paused";
+                    pillClass = "upg-pill upg-pill-warn";
+                    pillText = "Paused";
+                }
+                r.guardDetail.textContent = detail;
+                r.guardStatePill.className = pillClass;
+                r.guardStatePill.textContent = pillText;
+                r.btnPause.textContent = s.paused ? "Resume automation" : "Pause automation";
+                r.btnPause.classList.toggle("upg-btn-danger", s.paused);
+
+                try {
+                    const st = stealth.getStealthStatus();
+                    r.stealthHint.textContent =
+                        "Automation markers: " + (st.marker.active ? "detected → spoofed" : "none") +
+                        " · Scrub runs: " + st.scrub.runs +
+                        " · Markers removed: " + st.scrub.removed +
+                        " · Native mask: " + (st.installed.nativeMask ? "on" : "off");
+                } catch (_) {}
+            }
+
+            // Header badge
+            if (r.riskBadge) {
+                r.riskBadge.classList.toggle("is-good", s.level === "low");
+                r.riskBadge.classList.toggle("is-warn", s.level === "medium");
+                r.riskBadge.classList.toggle("is-bad", s.level === "high");
+                const lbl = r.riskBadge.querySelector(".lbl");
+                if (lbl) lbl.textContent = "RISK " + s.risk;
+            }
+
+            if (!r.guardPane) return;
             const activeInGuard = (() => {
                 try {
                     const ae = state.shadow && state.shadow.activeElement;
                     return Boolean(ae && r.guardPane.contains(ae));
                 } catch (_) { return false; }
             })();
-            if (!activeInGuard) {
-                r.inMinReact.value = c.minReactionMs;
-                r.inJitterMs.value = c.jitterMs;
-                r.inJitterRate.value = Math.round(c.jitterRate * 100);
-                r.inMaxGph.value = c.maxGamesPerHour;
-                r.inRiskPause.value = c.riskPauseAt;
-                r.inGamesBreak.value = c.gamesBeforeBreak;
-                r.inBreakMin.value = c.breakMinutes;
-                r.chkPauseHidden.checked = c.pauseHidden;
-                r.chkAutoPause.checked = c.autoPause;
-                r.chkBreaks.checked = c.breakEnabled;
-                r.chkMaskNative.checked = c.maskNative;
-                r.chkSpoofWd.checked = c.spoofWebdriver;
-                r.chkPtrEnrich.checked = c.pointerEnrich;
-            }
+            if (activeInGuard) return;
 
-            r.riskNum.textContent = s.risk;
-            r.riskFill.style.width = Math.max(3, s.risk) + "%";
-            const riskColor = s.level === "high" ? "#f85149" : (s.level === "medium" ? "#d29922" : "#3fb950");
-            r.riskNum.style.color = riskColor;
-            r.statMean.textContent = s.meanMs ? (s.meanMs + " ms") : "–";
-            r.statCv.textContent = s.moves >= 5 ? s.cv.toFixed(2) : "–";
-            r.statGph.textContent = s.gamesHour;
-            r.statBlocked.textContent = s.hiddenBlocks;
-
-            let detail = "Active";
-            let pillClass = "upg-pill upg-pill-good";
-            let pillText = "Active";
-            if (s.breakActive) {
-                detail = "Break · " + fmtDuration(s.breakRemainingMs);
-                pillClass = "upg-pill upg-pill-warn";
-                pillText = "Break";
-            } else if (s.paused) {
-                const why = s.pauseReason === "risk" ? "Auto-paused (risk)" : "Paused";
-                detail = why;
-                pillClass = "upg-pill upg-pill-warn";
-                pillText = "Paused";
-            }
-            r.guardDetail.textContent = detail;
-            r.guardStatePill.className = pillClass;
-            r.guardStatePill.textContent = pillText;
-            r.btnPause.textContent = s.paused ? "Resume automation" : "Pause automation";
-            r.btnPause.classList.toggle("upg-btn-danger", s.paused);
-
-            // Header badges
-            const riskBadge = r.riskBadge;
-            if (riskBadge) {
-                riskBadge.classList.toggle("is-good", s.level === "low");
-                riskBadge.classList.toggle("is-warn", s.level === "medium");
-                riskBadge.classList.toggle("is-bad", s.level === "high");
-                const lbl = riskBadge.querySelector(".lbl");
-                if (lbl) lbl.textContent = "RISK " + s.risk;
-            }
+            r.inMinReact.value = c.minReactionMs;
+            r.inJitterMs.value = c.jitterMs;
+            r.inJitterRate.value = Math.round(c.jitterRate * 100);
+            r.inMicroHes.value = c.microHesitationPct;
+            r.inDwellMs.value = c.postPauseDwellMs;
+            r.inMaxGph.value = c.maxGamesPerHour;
+            r.inMaxMph.value = c.maxMovesPerHour;
+            r.inMaxGps.value = c.maxGamesPerSession;
+            r.inRiskPause.value = c.riskPauseAt;
+            r.inGamesBreak.value = c.gamesBeforeBreak;
+            r.inBreakMin.value = c.breakMinutes;
+            r.inBreakVar.value = c.breakVariancePct;
+            r.chkPauseHidden.checked = c.pauseHidden;
+            r.chkAutoPause.checked = c.autoPause;
+            r.chkBreaks.checked = c.breakEnabled;
+            r.chkAdaptive.checked = c.adaptiveTiming;
+            r.chkLogNormal.checked = c.logNormalTiming;
+            r.chkMaskNative.checked = c.maskNative;
+            r.chkSpoofWd.checked = c.spoofWebdriver;
+            r.chkHeadlessUA.checked = c.spoofHeadlessUA;
+            r.chkSpoofEnv.checked = c.spoofEnv;
+            r.chkSpoofWebgl.checked = c.spoofWebgl;
+            r.chkCleanGlobals.checked = c.cleanGlobals;
+            r.chkPtrEnrich.checked = c.pointerEnrich;
         }
 
         function buildPalette(shadow) {
@@ -914,21 +1575,27 @@
 
             const close = () => { wrap.classList.remove("open"); input.value = ""; };
             const open = () => {
-                const { state, settings } = require("core/state.js");
+                const { settings } = require("core/state.js");
                 const guard = require("upgrade/guard.js");
+                const stealth = require("upgrade/stealth.js");
                 const st = guard.getStatus();
+                const toggleSetting = (key) => {
+                    settings[key] = !settings[key];
+                    try { require("ui/update-ui.js").syncAllUI(); } catch (_) {}
+                };
                 actions = [
                     { label: "Open Engine tab", hint: "tab", run: () => setPanelTab("engine") },
                     { label: "Open Features tab", hint: "tab", run: () => setPanelTab("features") },
                     { label: "Open Session Guardian", hint: "tab", run: () => setPanelTab("guard") },
                     { label: st.paused ? "Resume automation" : "Pause automation", hint: "guard", run: () => guard.togglePause() },
-                    { label: "Take a 5-minute break", hint: "guard", run: () => guard.takeBreak(5) },
+                    { label: "Take a 5-minute break", hint: "guard", run: () => { const m = guard.takeBreak(5); toast("Break started: " + m + " min", "warn"); } },
                     { label: "Reset risk statistics", hint: "guard", run: () => guard.resetStats() },
-                    { label: (settings.autoMove ? "Disable" : "Enable") + " Auto-Move", hint: "toggle", run: () => { settings.autoMove = !settings.autoMove; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
-                    { label: (settings.autoRun ? "Disable" : "Enable") + " Auto-Analyze", hint: "toggle", run: () => { settings.autoRun = !settings.autoRun; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
-                    { label: (settings.humanMode ? "Disable" : "Enable") + " Human Mode", hint: "toggle", run: () => { settings.humanMode = !settings.humanMode; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
-                    { label: (settings.simulateMouse ? "Disable" : "Enable") + " Simulated Mouse", hint: "toggle", run: () => { settings.simulateMouse = !settings.simulateMouse; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
-                    { label: (settings.streamerMode ? "Disable" : "Enable") + " Streamer Mode", hint: "toggle", run: () => { settings.streamerMode = !settings.streamerMode; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
+                    { label: "Panic scrub (anti-detect)", hint: "stealth", run: () => { const res = stealth.hardScrub(); toast("Panic scrub: " + res.removed + " markers removed", res.removed ? "good" : "warn"); } },
+                    { label: (settings.autoMove ? "Disable" : "Enable") + " Auto-Move", hint: "toggle", run: () => toggleSetting("autoMove") },
+                    { label: (settings.autoRun ? "Disable" : "Enable") + " Auto-Analyze", hint: "toggle", run: () => toggleSetting("autoRun") },
+                    { label: (settings.humanMode ? "Disable" : "Enable") + " Human Mode", hint: "toggle", run: () => toggleSetting("humanMode") },
+                    { label: (settings.simulateMouse ? "Disable" : "Enable") + " Simulated Mouse", hint: "toggle", run: () => toggleSetting("simulateMouse") },
+                    { label: (settings.streamerMode ? "Disable" : "Enable") + " Streamer Mode", hint: "toggle", run: () => toggleSetting("streamerMode") }
                 ];
                 render("");
                 wrap.classList.add("open");
@@ -990,45 +1657,56 @@
         function install(requireRef) {
             const { state, settings } = requireRef("core/state.js");
             if (!state.shadow || !state.ui?.panel) return;
-            if (state._upgUiInstalled) {
-                if (installedRefs) { try { refreshGuardUI(); } catch (_) {} }
+            if (state._upgUiInstalled && installedRefs &&
+                installedRefs.shadow === state.shadow &&
+                installedRefs.panel && installedRefs.panel.isConnected) {
+                try { refreshGuardUI(); } catch (_) {}
                 return;
+            }
+            if (state._upgUiInstalled) {
+                try { if (typeof state._upgCleanup === "function") state._upgCleanup(); } catch (_) {}
             }
             state._upgUiInstalled = true;
 
             const shadow = state.shadow;
             const panel = state.ui.panel;
 
+            const oldStyle = shadow.getElementById("upgStyles");
+            if (oldStyle) { try { oldStyle.remove(); } catch (_) {} }
             const style = document.createElement("style");
             style.id = "upgStyles";
             style.textContent = CSS;
             shadow.appendChild(style);
 
-            // Header badges
+            // Header badge
             const headerRight = panel.querySelector("#panelHeader .header-right");
             let riskBadge = null;
-            if (headerRight) {
+            if (headerRight && !headerRight.querySelector("#upgRiskBadge")) {
                 riskBadge = document.createElement("button");
                 riskBadge.type = "button";
                 riskBadge.id = "upgRiskBadge";
                 riskBadge.className = "upg-hdr-badge";
-                riskBadge.title = "Open Session Guardian";
+                riskBadge.title = "Toggle Session Guardian";
                 riskBadge.innerHTML = `<span class="dot"></span><span class="lbl">RISK 0</span>`;
                 bindStopDrag(riskBadge);
-                riskBadge.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); setPanelTab("guard"); });
-
+                riskBadge.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); toggleGuardTab(); });
                 headerRight.insertBefore(riskBadge, headerRight.firstChild);
+            } else if (headerRight) {
+                riskBadge = headerRight.querySelector("#upgRiskBadge");
             }
 
             // Tabs
             const tabs = panel.querySelector("#panelTabs");
-            const tabGuard = document.createElement("button");
-            tabGuard.type = "button";
-            tabGuard.id = "upgTabGuard";
-            tabGuard.className = "seg-btn upg-tab";
-            tabGuard.textContent = "Guard";
-            tabGuard.addEventListener("click", () => setPanelTab("guard"));
-            if (tabs) tabs.appendChild(tabGuard);
+            let tabGuard = tabs ? tabs.querySelector("#upgTabGuard") : null;
+            if (tabs && !tabGuard) {
+                tabGuard = document.createElement("button");
+                tabGuard.type = "button";
+                tabGuard.id = "upgTabGuard";
+                tabGuard.className = "seg-btn upg-tab";
+                tabGuard.textContent = "Guard";
+                tabs.appendChild(tabGuard);
+            }
+            if (tabGuard) tabGuard.onclick = () => toggleGuardTab();
 
             // Keep original tab buttons in sync when clicked
             const origTabE = panel.querySelector("#tabEngine");
@@ -1038,6 +1716,8 @@
 
             // Panes
             const inner = panel.querySelector("#panelInner") || panel.querySelector("#panelContent");
+            const oldPane = panel.querySelector("#upgGuardPane");
+            if (oldPane) { try { oldPane.remove(); } catch (_) {} }
             const guardPane = document.createElement("div");
             guardPane.id = "upgGuardPane";
             guardPane.className = "upg-pane";
@@ -1045,7 +1725,7 @@
                 <div class="upg-pane-head">
                     <div>
                         <div class="upg-pane-title">Session Guardian</div>
-                        <div class="upg-pane-sub">Behavioral pacing · break enforcement · risk monitor</div>
+                        <div class="upg-pane-sub">Adaptive pacing · session limits · risk monitor · anti-detection suite</div>
                     </div>
                     <span id="upgGuardStatePill" class="upg-pill upg-pill-good">Active</span>
                 </div>
@@ -1059,83 +1739,117 @@
                         <span>Reaction μ <b id="upgStatMean">–</b></span>
                         <span>CV <b id="upgStatCv">–</b></span>
                         <span>Games/h <b id="upgStatGph">0</b></span>
+                        <span>Moves/h <b id="upgStatMph">0</b></span>
+                        <span>Session games <b id="upgStatSess">0</b></span>
                         <span>Hidden blocks <b id="upgStatBlocked">0</b></span>
                     </div>
                 </div>
                 <div class="upg-card">
-                    <div class="upg-card-title">Pacing &amp; timing</div>
+                    <div class="upg-card-title">Adaptive timing</div>
                     <div class="upg-grid2">
                         <label class="upg-field"><span>Min reaction (ms)</span><input type="number" id="upgInMinReact" min="0" max="2000" step="10"></label>
-                        <label class="upg-field"><span>Jitter base (ms)</span><input type="number" id="upgInJitterMs" min="0" max="2000" step="20"></label>
+                        <label class="upg-field"><span>Jitter base (ms)</span><input type="number" id="upgInJitterMs" min="0" max="3000" step="20"></label>
                         <label class="upg-field"><span>Jitter chance (%)</span><input type="number" id="upgInJitterRate" min="0" max="100" step="5"></label>
-                        <label class="upg-field"><span>Max games / hour</span><input type="number" id="upgInMaxGph" min="0" max="60" step="1"></label>
+                        <label class="upg-field"><span>Micro-hesitation (%)</span><input type="number" id="upgInMicroHes" min="0" max="100" step="1"></label>
+                        <label class="upg-field"><span>Post-pause dwell (ms)</span><input type="number" id="upgInDwellMs" min="0" max="10000" step="100"></label>
                     </div>
-                    <label class="upg-toggle"><span>Auto-pause when risk is high</span><input type="checkbox" id="upgChkAutoPause"><i></i></label>
-                    <div class="upg-grid2">
-                        <label class="upg-field"><span>Auto-pause threshold</span><input type="number" id="upgInRiskPause" min="40" max="100" step="1"></label>
-                        <label class="upg-field"><span>Status</span><div id="upgGuardDetail" class="upg-readonly">Active</div></label>
-                    </div>
+                    <label class="upg-toggle"><span>Clock-aware pacing</span><input type="checkbox" id="upgChkAdaptive"><i></i></label>
+                    <label class="upg-toggle"><span>Log-normal timing curve</span><input type="checkbox" id="upgChkLogNormal"><i></i></label>
+                    <div class="upg-hint">Clock-aware pacing compresses thinking time under 60s/30s/12s and relaxes it with a comfortable clock. Log-normal timing keeps reaction variance human instead of flat. Micro-hesitation adds an occasional 0.35–1.4s think pause before committing.</div>
                 </div>
                 <div class="upg-card">
-                    <div class="upg-card-title">Hidden tab &amp; session breaks</div>
+                    <div class="upg-card-title">Session limits &amp; breaks</div>
                     <label class="upg-toggle"><span>Pause automation while tab is hidden</span><input type="checkbox" id="upgChkPauseHidden"><i></i></label>
                     <label class="upg-toggle"><span>Enforce session breaks</span><input type="checkbox" id="upgChkBreaks"><i></i></label>
+                    <label class="upg-toggle"><span>Auto-pause when risk is high</span><input type="checkbox" id="upgChkAutoPause"><i></i></label>
                     <div class="upg-grid2">
                         <label class="upg-field"><span>Games before break</span><input type="number" id="upgInGamesBreak" min="1" max="50" step="1"></label>
                         <label class="upg-field"><span>Break length (min)</span><input type="number" id="upgInBreakMin" min="1" max="120" step="1"></label>
+                        <label class="upg-field"><span>Break variance (±%)</span><input type="number" id="upgInBreakVar" min="0" max="80" step="5"></label>
+                        <label class="upg-field"><span>Max games / hour</span><input type="number" id="upgInMaxGph" min="0" max="60" step="1"></label>
+                        <label class="upg-field"><span>Max moves / hour</span><input type="number" id="upgInMaxMph" min="0" max="600" step="10"></label>
+                        <label class="upg-field"><span>Max games / session (0=off)</span><input type="number" id="upgInMaxGps" min="0" max="100" step="1"></label>
+                        <label class="upg-field"><span>Auto-pause threshold</span><input type="number" id="upgInRiskPause" min="40" max="100" step="1"></label>
+                        <label class="upg-field"><span>Status</span><div id="upgGuardDetail" class="upg-readonly">Active</div></label>
                     </div>
                     <div class="upg-btn-row">
                         <button type="button" id="upgBtnPause" class="upg-btn">Pause automation</button>
                         <button type="button" id="upgBtnBreak" class="upg-btn">Take 5-min break</button>
+                        <button type="button" id="upgBtnPanic" class="upg-btn upg-btn-primary">Panic scrub</button>
                         <button type="button" id="upgBtnResetRisk" class="upg-btn upg-btn-ghost">Reset stats</button>
                     </div>
                 </div>
                 <div class="upg-card">
-                    <div class="upg-card-title">Stealth hardening</div>
+                    <div class="upg-card-title">Anti-detection suite</div>
                     <label class="upg-toggle"><span>Mask injected functions as native</span><input type="checkbox" id="upgChkMaskNative"><i></i></label>
                     <label class="upg-toggle"><span>Neutralize navigator.webdriver</span><input type="checkbox" id="upgChkSpoofWd"><i></i></label>
-                    <label class="upg-toggle"><span>Enrich synthetic pointer events</span><input type="checkbox" id="upgChkPtrEnrich"><i></i></label>
-                    <div class="upg-hint">Re-cloaks WebSocket, fetch, XHR, RAF and listener wrappers with native-looking descriptors. Pointer enrichment adds pressure, tilt, contact size and pointer type to simulated moves.</div>
+                    <label class="upg-toggle"><span>Spoof headless User-Agent / UA-CH</span><input type="checkbox" id="upgChkHeadlessUA"><i></i></label>
+                    <label class="upg-toggle"><span>Spoof plugins, languages, chrome, permissions, memory</span><input type="checkbox" id="upgChkSpoofEnv"><i></i></label>
+                    <label class="upg-toggle"><span>Spoof WebGL software renderers</span><input type="checkbox" id="upgChkSpoofWebgl"><i></i></label>
+                    <label class="upg-toggle"><span>Scrub automation globals continuously</span><input type="checkbox" id="upgChkCleanGlobals"><i></i></label>
+                    <label class="upg-toggle"><span>Enrich synthetic pointer / mouse events</span><input type="checkbox" id="upgChkPtrEnrich"><i></i></label>
+                    <div class="upg-hint" id="upgStealthHint">Loading stealth status…</div>
+                    <div class="upg-hint">Environment spoofs only rewrite values that expose automation (HeadlessChrome UA, missing plugins, denied Notification permission, SwiftShader WebGL), so normal browser fingerprints stay untouched. Toggles apply immediately; turn off and reload to fully revert an active spoof.</div>
                 </div>`;
             inner.appendChild(guardPane);
 
             // Toasts
-            const toasts = document.createElement("div");
-            toasts.id = "upgToasts";
-            panel.appendChild(toasts);
+            let toasts = panel.querySelector("#upgToasts");
+            if (!toasts) {
+                toasts = document.createElement("div");
+                toasts.id = "upgToasts";
+                panel.appendChild(toasts);
+            }
 
             const refs = {
-                panel, guardPane, riskBadge, toasts,
+                shadow, panel, guardPane, riskBadge, toasts,
                 guardStatePill: guardPane.querySelector("#upgGuardStatePill"),
                 riskNum: guardPane.querySelector("#upgRiskNum"),
                 riskFill: guardPane.querySelector("#upgRiskFill"),
                 statMean: guardPane.querySelector("#upgStatMean"),
                 statCv: guardPane.querySelector("#upgStatCv"),
                 statGph: guardPane.querySelector("#upgStatGph"),
+                statMph: guardPane.querySelector("#upgStatMph"),
+                statSess: guardPane.querySelector("#upgStatSess"),
                 statBlocked: guardPane.querySelector("#upgStatBlocked"),
                 guardDetail: guardPane.querySelector("#upgGuardDetail"),
+                stealthHint: guardPane.querySelector("#upgStealthHint"),
                 inMinReact: guardPane.querySelector("#upgInMinReact"),
                 inJitterMs: guardPane.querySelector("#upgInJitterMs"),
                 inJitterRate: guardPane.querySelector("#upgInJitterRate"),
+                inMicroHes: guardPane.querySelector("#upgInMicroHes"),
+                inDwellMs: guardPane.querySelector("#upgInDwellMs"),
                 inMaxGph: guardPane.querySelector("#upgInMaxGph"),
+                inMaxMph: guardPane.querySelector("#upgInMaxMph"),
+                inMaxGps: guardPane.querySelector("#upgInMaxGps"),
                 inRiskPause: guardPane.querySelector("#upgInRiskPause"),
                 inGamesBreak: guardPane.querySelector("#upgInGamesBreak"),
                 inBreakMin: guardPane.querySelector("#upgInBreakMin"),
+                inBreakVar: guardPane.querySelector("#upgInBreakVar"),
                 chkPauseHidden: guardPane.querySelector("#upgChkPauseHidden"),
                 chkAutoPause: guardPane.querySelector("#upgChkAutoPause"),
                 chkBreaks: guardPane.querySelector("#upgChkBreaks"),
+                chkAdaptive: guardPane.querySelector("#upgChkAdaptive"),
+                chkLogNormal: guardPane.querySelector("#upgChkLogNormal"),
                 chkMaskNative: guardPane.querySelector("#upgChkMaskNative"),
                 chkSpoofWd: guardPane.querySelector("#upgChkSpoofWd"),
+                chkHeadlessUA: guardPane.querySelector("#upgChkHeadlessUA"),
+                chkSpoofEnv: guardPane.querySelector("#upgChkSpoofEnv"),
+                chkSpoofWebgl: guardPane.querySelector("#upgChkSpoofWebgl"),
+                chkCleanGlobals: guardPane.querySelector("#upgChkCleanGlobals"),
                 chkPtrEnrich: guardPane.querySelector("#upgChkPtrEnrich"),
                 btnPause: guardPane.querySelector("#upgBtnPause"),
                 btnBreak: guardPane.querySelector("#upgBtnBreak"),
-                btnResetRisk: guardPane.querySelector("#upgBtnResetRisk"),
+                btnPanic: guardPane.querySelector("#upgBtnPanic"),
+                btnResetRisk: guardPane.querySelector("#upgBtnResetRisk")
             };
             installedRefs = refs;
 
             const guard = requireRef("upgrade/guard.js");
+            const stealth = requireRef("upgrade/stealth.js");
 
             const bindNumber = (el, key, transform) => {
+                if (!el) return;
                 el.addEventListener("change", () => {
                     const raw = Number(el.value);
                     if (!Number.isFinite(raw)) return;
@@ -1145,31 +1859,52 @@
                 });
             };
             const bindCheck = (el, key, after) => {
+                if (!el) return;
                 el.addEventListener("change", () => {
                     guard.G.cfg[key] = Boolean(el.checked);
                     guard.saveCfg();
-                    if (after) after();
+                    if (after) { try { after(); } catch (_) {} }
                     refreshGuardUI();
                 });
             };
 
             bindNumber(refs.inMinReact, "minReactionMs", (v) => guard.clamp(v, 0, 2000));
-            bindNumber(refs.inJitterMs, "jitterMs", (v) => guard.clamp(v, 0, 2000));
+            bindNumber(refs.inJitterMs, "jitterMs", (v) => guard.clamp(v, 0, 3000));
             bindNumber(refs.inJitterRate, "jitterRate", (v) => guard.clamp(v, 0, 100) / 100);
+            bindNumber(refs.inMicroHes, "microHesitationPct", (v) => guard.clamp(Math.round(v), 0, 100));
+            bindNumber(refs.inDwellMs, "postPauseDwellMs", (v) => guard.clamp(Math.round(v), 0, 10000));
             bindNumber(refs.inMaxGph, "maxGamesPerHour", (v) => guard.clamp(Math.round(v), 0, 60));
+            bindNumber(refs.inMaxMph, "maxMovesPerHour", (v) => guard.clamp(Math.round(v), 0, 600));
+            bindNumber(refs.inMaxGps, "maxGamesPerSession", (v) => guard.clamp(Math.round(v), 0,100));
             bindNumber(refs.inRiskPause, "riskPauseAt", (v) => guard.clamp(Math.round(v), 40, 100));
             bindNumber(refs.inGamesBreak, "gamesBeforeBreak", (v) => guard.clamp(Math.round(v), 1, 50));
             bindNumber(refs.inBreakMin, "breakMinutes", (v) => guard.clamp(Math.round(v), 1, 120));
+            bindNumber(refs.inBreakVar, "breakVariancePct", (v) => guard.clamp(Math.round(v), 0, 80));
 
             bindCheck(refs.chkPauseHidden, "pauseHidden");
             bindCheck(refs.chkAutoPause, "autoPause");
             bindCheck(refs.chkBreaks, "breakEnabled");
-            bindCheck(refs.chkMaskNative, "maskNative", () => { if (guard.G.cfg.maskNative) requireRef("upgrade/stealth.js").installNativeMask(); });
-            bindCheck(refs.chkSpoofWd, "spoofWebdriver", () => { if (guard.G.cfg.spoofWebdriver) requireRef("upgrade/stealth.js").installWebdriverSpoof(); });
+            bindCheck(refs.chkAdaptive, "adaptiveTiming");
+            bindCheck(refs.chkLogNormal, "logNormalTiming");
+            bindCheck(refs.chkMaskNative, "maskNative", () => { if (guard.G.cfg.maskNative) stealth.installNativeMask(); });
+            bindCheck(refs.chkSpoofWd, "spoofWebdriver", () => { if (guard.G.cfg.spoofWebdriver) stealth.installWebdriverSpoof(); });
+            bindCheck(refs.chkHeadlessUA, "spoofHeadlessUA", () => { if (guard.G.cfg.spoofHeadlessUA) stealth.installEnvSpoof(stealth.detectAutomation()); });
+            bindCheck(refs.chkSpoofEnv, "spoofEnv", () => { if (guard.G.cfg.spoofEnv) stealth.installEnvSpoof(stealth.detectAutomation()); });
+            bindCheck(refs.chkSpoofWebgl, "spoofWebgl", () => { if (guard.G.cfg.spoofWebgl) stealth.installWebglSpoof(); });
+            bindCheck(refs.chkCleanGlobals, "cleanGlobals", () => { if (guard.G.cfg.cleanGlobals) stealth.installGlobalScrub(); });
             bindCheck(refs.chkPtrEnrich, "pointerEnrich");
 
             refs.btnPause.addEventListener("click", () => { guard.togglePause(); refreshGuardUI(); });
-            refs.btnBreak.addEventListener("click", () => { guard.takeBreak(5); toast("Break started: 5 minutes", "warn"); refreshGuardUI(); });
+            refs.btnBreak.addEventListener("click", () => {
+                const m = guard.takeBreak(5);
+                toast("Break started: " + m + " min", "warn");
+                refreshGuardUI();
+            });
+            refs.btnPanic.addEventListener("click", () => {
+                const res = stealth.hardScrub();
+                toast("Panic scrub: " + res.removed + " markers removed", res.removed ? "good" : "warn");
+                refreshGuardUI();
+            });
             refs.btnResetRisk.addEventListener("click", () => { guard.resetStats(); toast("Risk stats reset", "good"); refreshGuardUI(); });
 
             const palette = buildPalette(shadow);
@@ -1183,13 +1918,19 @@
 
             refreshGuardUI();
             syncTabButtons();
-            setInterval(() => {
-                try { refreshGuardUI(); syncTabButtons(); } catch (_) {}
+            const timer = setInterval(() => {
+                try {
+                    if (!panel.isConnected) { clearInterval(timer); return; }
+                    refreshGuardUI();
+                    syncTabButtons();
+                } catch (_) {}
             }, 500);
+            state._upgUiTimer = timer;
         }
 
-        Object.assign(exports, { install, toast, fmtDuration, setPanelTab });
+        Object.assign(exports, { install, toast, fmtDuration, setPanelTab, toggleGuardTab });
     });
+
 
     // ------------------------------------------------------------------------
     // upgrade/menu.js — Violentmonkey/Tampermonkey userscript menu commands
@@ -1265,17 +2006,41 @@
             if (typeof state._upgPaletteOpen === "function") state._upgPaletteOpen();
         }
 
+        function panicScrub() {
+            if (!ensurePanel()) return;
+            const stealth = require("upgrade/stealth.js");
+            const res = stealth.hardScrub();
+            try {
+                require("upgrade/ui-skin.js").toast("Panic scrub: " + res.removed + " markers removed", res.removed ? "good" : "warn");
+            } catch (_) {}
+        }
+
         function diagnostics() {
             const { state } = require("core/state.js");
             const ver = require("upgrade/store.js").UPGRADE_VERSION;
+            let guardStatus = null;
+            let stealthStatus = null;
+            try { guardStatus = require("upgrade/guard.js").getStatus(); } catch (_) {}
+            try { stealthStatus = require("upgrade/stealth.js").getStealthStatus(); } catch (_) {}
             const report = {
                 upgradeVersion: ver,
                 panelMounted: Boolean(state.ui?.panel),
-                panelHidden: Boolean(state.ui?.panel?.classList?.contains("ui-hidden"))
+                panelHidden: Boolean(state.ui?.panel?.classList?.contains("ui-hidden")),
+                guard: guardStatus ? {
+                    risk: guardStatus.risk,
+                    level: guardStatus.level,
+                    paused: guardStatus.paused,
+                    pauseReason: guardStatus.pauseReason,
+                    breakActive: guardStatus.breakActive,
+                    gamesHour: guardStatus.gamesHour,
+                    movesHour: guardStatus.movesHour,
+                    sessionGames: guardStatus.sessionGames
+                } : null,
+                stealth: stealthStatus
             };
             try { console.log("[BestChess] Diagnostics", report); } catch (_) {}
             if (ensurePanel()) {
-                require("upgrade/ui-skin.js").toast("v" + ver + " · unlocked · panel mounted", "good");
+                require("upgrade/ui-skin.js").toast("v" + ver + " · unlocked · risk " + (guardStatus ? guardStatus.risk : 0), "good");
             }
         }
 
@@ -1284,6 +2049,7 @@
             registered = true;
             const commands = [
                 ["BestChess: Session Guardian", () => openTab("guard"), "g"],
+                ["BestChess: Panic Scrub (anti-detect)", panicScrub, "p"],
                 ["BestChess: Show / Hide Panel (Alt+H)", togglePanel, "h"],
                 ["BestChess: Command Palette (Ctrl+K)", openPalette, "k"],
                 ["BestChess: Diagnostics", diagnostics, "d"]
@@ -1295,7 +2061,7 @@
             }
         }
 
-        Object.assign(exports, { registerAll, ensurePanel });
+        Object.assign(exports, { registerAll, ensurePanel, panicScrub });
     });
 
     // ------------------------------------------------------------------------
@@ -1308,7 +2074,7 @@
             try {
                 const { state } = require("core/state.js");
                 if (state.ui?.panel && state.shadow) {
-                    if (!state._upgUiInstalled) require("upgrade/ui-skin.js").install(require);
+                    if (!state._upgUiInstalled || !state._upgUiTimer) require("upgrade/ui-skin.js").install(require);
                     return true;
                 }
                 const { isSupportedScriptPage } = require("core/config.js");
@@ -1351,17 +2117,13 @@
                 const stealth = require("upgrade/stealth.js");
                 stealth.install(require);
 
-                guard.subscribe((s) => {
-                    if (s.breakActive) return;
-                });
-
-                // Userscript manager menu entries (Violentmonkey/Tampermonkey toolbar menu).
+                // Menu entries (Violentmonkey/Tampermonkey toolbar menu).
                 require("upgrade/menu.js").registerAll();
 
                 // Self-heal: mount the panel even if the base timer was throttled or delayed.
                 startWatchdog();
 
-                console.log("[BestChess] Upgrade " + require("upgrade/store.js").UPGRADE_VERSION + " loaded (Guard + Stealth).");
+                console.log("[BestChess] Upgrade " + require("upgrade/store.js").UPGRADE_VERSION + " loaded (Guard v2 + Stealth suite).");
             } catch (err) {
                 console.warn("[BestChess-Upgrade] Boot error:", err);
             }
@@ -1389,7 +2151,7 @@
         };
     }
 
-    // 1. Move executor: Session Guardian gate + reaction floor/jitter delay.
+    // 1. Move executor: Session Guardian gate + adaptive pacing delay.
     patchFactory("automation/move-executor.js", (exports, require) => {
         const origPlayMove = exports.playMove;
         if (typeof origPlayMove !== "function") return;
@@ -1404,9 +2166,6 @@
             const now = performance.now();
             if (verdict && verdict.block) {
                 if (isManual) return;
-                // Stash the analyzed move and clear the live slot: the main loop then
-                // skips its "no move produced, clear analysis" path, and restoreHeld
-                // re-arms the move once the block (pause, break, hidden tab, lock) lifts.
                 st._upgHeld = { move, clean: st.lastSanitizedBoardFEN, until: now + 350 };
                 st.currentBestMove = null;
                 st.moveTargetTime = now + 350;
@@ -1425,7 +2184,7 @@
         };
     });
 
-    // 2. Auto-queue: zero out queueing while locked, paused, on break, or over hourly cap.
+    // 2. Auto-queue: zero out queueing while locked, paused, on break, or capped.
     patchFactory("automation/auto-queue.js", (exports, require) => {
         const origCheck = exports.checkAutoQueue;
         if (typeof origCheck !== "function") return;
