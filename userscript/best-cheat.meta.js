@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name          BEST Cheat for Chess.com & Lichess (NEW Stockfish 19, Maia-3 & Humanization)
 // @namespace     http://tampermonkey.net/
-// @version       19.8.0
+// @version       19.9.0
 // @description   High-performance Chess.com & Lichess assistant with all newest and most powerful models, countless customization options, and the most advanced Chess.com/Lichess engine analysis system ever created.
 // @author        Ech0
 // @copyright     2026, Ech0
@@ -53,19 +53,19 @@
 // @grant         GM.xmlHttpRequest
 // @grant         unsafeWindow
 // @resource      stockfish.js https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.js
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/01-core.js#sha256=3VIhpFojLju/crdCCoPa9onavboEs3gaKNk6fHJFHeM=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/02-hooks.js#sha256=+2T5DJVJSFWwtlvznKGm4FXpDojMGOoyetuk0IH/qQ8=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/03-i18n.js#sha256=kz0VjMMwQoE0QK8uZQ0YA33g5fGGFShpVFsgguTf7FE=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/04-chess.js#sha256=N3K5VPz5tHgCLYwra6Z6Vox8KJYaLid/Ahfdkho1Ccc=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/05-features.js#sha256=6KWh2ORhNBDeJ+NRV731DrBpRMoIVp4RWBA8rBNpCTI=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/06-openings.js#sha256=cg4H1fftPNr8IiOvGwKZ2Y1hS76QoBPkFJr+GH95f1A=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/07-visuals.js#sha256=7qjkkmswR3e1XSWLZlH8E+Wvmq8NHynW5H6JiwvSH1g=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/08-engines.js#sha256=R0uTYR9bxApJf2l9fzRNV2GmAL4/Nra6EEqR3vm2jZw=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/09-analysis.js#sha256=S8w7blylxFSZkRiJsPu+i/vbRLpUbt7Kctv1yqi0jUA=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/10-puzzles-automation.js#sha256=aCWhNfd3iWc/WBCPbwyt2vwe8LNaShlYDkw5oOrJmVI=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/11-ui.js#sha256=LdeSie2Jx4Z4dU5f19d4tyL5wVvSISHZ9lBwAQJX45k=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/12-main.js#sha256=+508Az+b1igGnLIkKbG9if5K1VQE4ccpyW7woVnwbGE=
-// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@2dd34a7394e7042fb3501fb05b41286b748f6a61/dist/13-upgrade.js#sha256=6d1ZViXMokuwSCzSaVfi6RCXk/+3NmZDMbgop7jyVTg=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/01-core.js#sha256=M1s9P+K2u6GOmSTaaN6AIGf5B4CazyboBuRNMRh4bGY=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/02-hooks.js#sha256=Le/UhkZ43Ix+8SvcNGL9xmdGBJDjin8GUX/1WeHt/3E=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/03-i18n.js#sha256=0nt0MlKVEexh+IyZmbcMpn+kHk0uiziFRvjhnvg4BjE=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/04-chess.js#sha256=a6zdlYrxeiVCysJQrls8BS4BVCmUm/5dDvEjOcbafro=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/05-features.js#sha256=3Q3b/clhgUT6H86eDAGhiQlK2fEG3zBLzmNtafFN67U=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/06-openings.js#sha256=wzj7NKZVd6G9p6MlQ5ZTvyiRr2ko8sirX2wfDmPawaY=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/07-visuals.js#sha256=tamTO2/dgsmnuSF0OkUZSAbT38LU87U8gcaKutxC1hQ=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/08-engines.js#sha256=UeteBJ9w9y3s7XcU39MVtSwMGxzktghWQ4wGI4yGB7Y=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/09-analysis.js#sha256=DKV7naG0jX9A/7PXtbc4Rn5iaSNcRKSSlAD4LVWvR+E=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/10-puzzles-automation.js#sha256=R3hUOxf8hjUh65Oey0L5JDLv2VKog2/yun14hFE/pbs=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/11-ui.js#sha256=ZsGkjRoDyVmGJR+3fLtg7WJfx1cFN24DAc7kwEAfeFU=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/12-main.js#sha256=sEHIDHLCNF50Scm7MT5VdMgjbI7b6UDCsq/VaYoTWYI=
+// @require       https://cdn.jsdelivr.net/gh/trinityO1/BEST-Cheat-for-Chess.com-Lichess@0d36eadf5dac0e26e31dbf6d306a0ab4f323aa4a/dist/13-upgrade.js#sha256=Hx5Qa3MEKiWilsVoZISNLHuiYrEOOWE6wVDcco29h8M=
 // @antifeature   tracking Counts total live active users via a lightweight WebSocket (1-byte "p" keepalive ping every 10m only; zero usernames, cookies, IP logs, or game data sent or stored). Live graph: https://ech0.greasyfork.workers.dev
 // @run-at        document-start
 // @downloadURL https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/best-cheat.user.js
