@@ -1,0 +1,17 @@
+name = "ech0-keys"
+main = "keys-worker.js"
+compatibility_date = "2026-01-01"
+
+# FILL: run `wrangler d1 create ech0-keys-db` and paste the database_id below.
+[[d1_databases]]
+binding = "DB"
+database_name = "ech0-keys-db"
+database_id = "FILL_D1_DATABASE_ID"
+
+# Secrets are set with `wrangler secret put`, never committed:
+#   wrangler secret put KEY_SECRET
+#   wrangler secret put ADMIN_TOKEN
+#
+# Routes (optional custom domain / route):
+# [routes]
+# pattern = "ech0-keys.example.workers.dev"
