@@ -2141,7 +2141,9 @@
             console.warn("[BestChess-Upgrade] Cannot patch missing module:", id);
             return;
         }
-        __BC.defs[id] = function (module, exports, require) {
+        // The dev live loader re-evaluates this chunk; never stack a second wrapper.
+        if (orig.__upgPatched) return;
+        const wrapped = function (module, exports, require) {
             orig(module, exports, require);
             try {
                 after(module.exports, require);
@@ -2149,6 +2151,8 @@
                 console.warn("[BestChess-Upgrade] Patch failed for " + id + ":", err);
             }
         };
+        wrapped.__upgPatched = true;
+        __BC.defs[id] = wrapped;
     }
 
     // 1. Move executor: Session Guardian gate + adaptive pacing delay.

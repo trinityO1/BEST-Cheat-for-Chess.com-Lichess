@@ -2,7 +2,7 @@
 // @name          BEST Cheat for Chess.com & Lichess (NEW Stockfish 19, Maia-3 & Humanization)
 // @namespace     http://tampermonkey.net/
 // @version       19.10.0-dev
-// @description   Live loader for bugtesters — works across all browsers/managers (MV2/MV3 & strict CSP via @require from main, plus live refresh on every reload when eval is allowed).
+// @description   Live loader for bugtesters — works across all browsers/managers (MV2/MV3 & strict CSP via @require from main, live refresh on every reload when eval is allowed, incl. the v19.10 upgrade chunk).
 // @author        Ech0
 // @copyright     2026, Ech0
 // @license       All Rights Reserved
@@ -51,27 +51,28 @@
 // @grant         GM.xmlHttpRequest
 // @grant         unsafeWindow
 // @resource      stockfish.js https://unpkg.com/stockfish@19.0.1/bin/stockfish-19-lite-single.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/01-core.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/02-hooks.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/03-i18n.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/04-chess.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/05-features.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/06-openings.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/07-visuals.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/08-engines.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/09-analysis.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/10-puzzles-automation.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/11-ui.js
-// @require       https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/dist/12-main.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/01-core.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/02-hooks.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/03-i18n.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/04-chess.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/05-features.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/06-openings.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/07-visuals.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/08-engines.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/09-analysis.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/10-puzzles-automation.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/11-ui.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/12-main.js
+// @require       https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/dist/13-upgrade.js
 // @run-at        document-start
-// @downloadURL   https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/userscript/best-cheat.dev.user.js
-// @updateURL     https://raw.githubusercontent.com/Git-Ech0/BEST-Cheat-for-Chess.com-Lichess/main/userscript/best-cheat.dev.user.js
+// @downloadURL   https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/userscript/best-cheat.dev.user.js
+// @updateURL     https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/userscript/best-cheat.dev.user.js
 // ==/UserScript==
 
 (function () {
     "use strict";
 
-    const REPO = "Git-Ech0/BEST-Cheat-for-Chess.com-Lichess";
+    const REPO = "trinityO1/BEST-Cheat-for-Chess.com-Lichess";
     const BRANCH = "main";
     const CHUNKS = [
         "01-core.js",
@@ -85,7 +86,8 @@
         "09-analysis.js",
         "10-puzzles-automation.js",
         "11-ui.js",
-        "12-main.js"
+        "12-main.js",
+        "13-upgrade.js"
     ];
     const BUST = Date.now();
     const getRegistry = () =>
