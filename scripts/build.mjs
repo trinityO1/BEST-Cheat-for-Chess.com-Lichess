@@ -316,6 +316,7 @@ export function buildAll({ write = true, check = false, includeDevBundle = false
   }
 
   if (check) {
+    const additiveDistFiles = new Set(["13-upgrade.js"]); // hand-written upgrade chunk, not generated from src/
     const stale = [];
     for (const [file, expected] of outputs) {
       const target = path.join(DIST_DIR, file);
@@ -325,7 +326,7 @@ export function buildAll({ write = true, check = false, includeDevBundle = false
     }
     if (fs.existsSync(DIST_DIR)) {
       for (const ent of fs.readdirSync(DIST_DIR)) {
-        if (ent !== "dev-bundle.js" && !outputs.has(ent)) {
+        if (ent !== "dev-bundle.js" && !outputs.has(ent) && !additiveDistFiles.has(ent)) {
           stale.push(`extra:${ent}`);
         }
       }

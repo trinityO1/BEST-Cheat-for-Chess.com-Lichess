@@ -35,7 +35,7 @@ test("GreasyFork userscript stub is < 10KB and pins all @require chunks with val
   const pinnedHashes = new Map();
   for (const chunk of CHUNKS) {
     const re = new RegExp(
-      `^//\\s*@require\\s+https://cdn\\.jsdelivr\\.net/gh/Git-Ech0/BEST-Cheat-for-Chess\\.com-Lichess@([a-f0-9]{40}|v${verEsc})/dist/${chunk.file.replace(/\./g, "\\.")}#sha256=([A-Za-z0-9+/]{43}=)$`,
+      `^//\\s*@require\\s+https://cdn\\.jsdelivr\\.net/gh/(?:Git-Ech0|trinityO1)/BEST-Cheat-for-Chess\\.com-Lichess@([a-f0-9]{40}|v${verEsc})/dist/${chunk.file.replace(/\./g, "\\.")}#sha256=([A-Za-z0-9+/]{43}=)$`,
       "m"
     );
     const m = userJs.match(re);
