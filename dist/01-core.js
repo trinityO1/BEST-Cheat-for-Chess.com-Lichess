@@ -1,5 +1,5 @@
 // ============================================================================
-// BEST Cheat for Chess.com & Lichess v19.7.0 — 01-core.js
+// BEST Cheat for Chess.com & Lichess v19.8.0 — 01-core.js
 // Core Runtime, Engine Registry, State, Settings & Storage
 // Generated from src/ by scripts/build.mjs (unminified, readable source).
 // ============================================================================

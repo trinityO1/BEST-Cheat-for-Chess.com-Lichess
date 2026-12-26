@@ -1,6 +1,6 @@
-# v19.7 Upgrade Pack — UI Overhaul, Session Guardian, Stealth Hardening, Cloud License (Always Online)
+# v19.8 Upgrade Pack — UI Overhaul, Session Guardian, Stealth Hardening, Cloud License (Always Online)
 
-This fork adds an additive `dist/13-upgrade.js` chunk on top of the 12 generated dist modules. Nothing in `src/` is edited. Load order is `01` .. `12`, then `13`, then the userscript bootstrap. The fork builds as version **19.7.0**.
+This fork adds an additive `dist/13-upgrade.js` chunk on top of the 12 generated dist modules. Nothing in `src/` is edited. Load order is `01` .. `12`, then `13`, then the userscript bootstrap. The fork builds as version **19.8.0**.
 
 ## Files added
 
@@ -17,7 +17,7 @@ This fork adds an additive `dist/13-upgrade.js` chunk on top of the 12 generated
 ## Install in Violentmonkey
 
 1. Install Violentmonkey (Chrome/Edge/Firefox). On Chromium MV3 open `chrome://extensions` → Violentmonkey details → enable **Allow User Scripts**, then reload the chess tab.
-2. Disable any original Tampermonkey/Violentmonkey copy of the script so two copies do not inject.
+2. Open the Violentmonkey dashboard and **delete or disable every older/duplicate copy** of `BEST Cheat for Chess.com & Lichess` (especially any `18.0.0` entry). Only the `19.8.0` entry may stay enabled — an enabled v18 panel renders without the lock screen, Guard tab, Key tab, or menu commands, which looks like this fork failed to load.
 3. Install the fork userscript from URL:
 
    ```
@@ -25,14 +25,24 @@ This fork adds an additive `dist/13-upgrade.js` chunk on top of the 12 generated
    ```
 
    Violentmonkey dashboard → **+** → **Install from URL** → paste → **Confirm installation**. Opening the raw URL in a browser with Violentmonkey installed also works.
-4. Violentmonkey downloads all 13 `@require` chunks at install/update time. The header requests `@connect *`, `GM_getValue`, `GM_setValue`, `GM_xmlhttpRequest`, `GM_getResourceText`, plus their `GM.*` counterparts. Approve the install prompt.
+4. Violentmonkey downloads all 13 `@require` chunks at install/update time. The header requests `@connect *`, `GM_getValue`, `GM_setValue`, `GM_xmlhttpRequest`, `GM_getResourceText`, `GM_registerMenuCommand`, `GM.registerMenuCommand`, plus their `GM.*` counterparts. Approve the install prompt.
 5. Open `https://www.chess.com/` or `https://lichess.org/` and open the panel. The activation lock screen appears until a key is validated online.
+6. Toolbar menu (Violentmonkey icon → `BEST Cheat for Chess.com & Lichess` submenu) now carries commands even when the panel is hidden:
+   - `BestChess: Cloud License` — opens/focuses the Key tab
+   - `BestChess: Session Guardian` — opens/focuses the Guard tab
+   - `BestChess: Show / Hide Panel (Alt+H)`
+   - `BestChess: Command Palette (Ctrl+K)`
+   - `BestChess: Re-verify License`
+   - `BestChess: Copy HWID`
+   - `BestChess: Diagnostics` — logs version, panel mount state, license state and HWID to console and shows a toast
 
 Violentmonkey notes:
 
 - Legacy `GM_getValue` / `GM_setValue` and `GM_xmlhttpRequest` are supported (the upgrade handles callback and promise forms).
 - The `#sha256=` fragment on `@require` lines is Tampermonkey SRI syntax; Violentmonkey ignores the fragment and fetches the URL normally. If a manager rejects a fragment URL, delete only the `#sha256=...` suffix from that `@require` line.
-- Updates arrive through `@updateURL` / `@downloadURL` pointing at this fork's `raw.githubusercontent.com` URLs.
+- Updates arrive through `@updateURL` / `@downloadURL` pointing at this fork's `raw.githubusercontent.com` URLs. If an update adds new permissions (`GM_registerMenuCommand`), Violentmonkey asks to confirm before applying it.
+- If the panel is missing or hidden on a supported page, the upgrade watchdog mounts it and re-applies the skin; use the toolbar menu or **Alt+H** if settings have it hidden.
+- **Firefox troubleshooting:** if the panel has only Engine/Features tabs and no lock screen, an old `18.0.0` copy is still enabled in Violentmonkey. Disable/remove it, keep `19.8.0` enabled, then hard-reload the chess tab.
 
 ## License server — always online
 
@@ -97,3 +107,5 @@ Then update `KEY_API_BASE` in `dist/13-upgrade.js`, rebuild/commit, and repin th
 - **Storage**: `bcu_license_v1`, `bcu_hwid_v1`, `bcu_guard_v1`, plus the existing script storage. Uses `GM_getValue`/`GM_setValue` with localStorage fallback. Any stale `bcu_api_base` value is ignored.
 - **Reset**: **Clear local key** removes the local license cache only. To re-bind a key to a new device use `/admin/reset-hwid` with the plaintext key.
 - **UI**: glass panel skin, upgraded tab pills, header badges (`KEY`, `RISK`), Command Palette (`Ctrl/Cmd+K`), toasts, Guard tab and Key tab. The panel remains draggable/resizable via the original implementation.
+- **Menu commands**: registered through `GM_registerMenuCommand` / `GM.registerMenuCommand` (Cloud License, Session Guardian, Show/Hide Panel, Command Palette, Re-verify License, Copy HWID, Diagnostics).
+- **Self-heal watchdog**: if the base timer was throttled or delayed, the upgrade mounts `createUI()` + `syncAllUI()` + skin on DOMContentLoaded and retries for 20 seconds. Menu actions also mount the panel on demand.

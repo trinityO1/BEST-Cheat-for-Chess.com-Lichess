@@ -52,7 +52,7 @@ BEST-Cheat-for-Chess.com-Lichess/
 
 ---
 
-## v19.7 License Server (Always Online)
+## v19.8 License Server (Always Online)
 
 The fork adds `dist/13-upgrade.js` on top of the 12 generated chunks. Its cloud license client always talks to the live worker baked into `KEY_API_BASE`:
 
@@ -61,6 +61,16 @@ https://ech0-keys.universal-badge.workers.dev
 ```
 
 There is no offline grace, no local server fallback, and no runtime server-URL setting. Activation, 60-second heartbeats, tab-focus revalidation, and network-loss lockout are all enforced against that endpoint. The lock screen only takes an `ECH0-XXXX-XXXX-XXXX-XXXX` key.
+
+### Quick install (Violentmonkey)
+
+Install from:
+
+```text
+https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/best-cheat.user.js
+```
+
+Before enabling it, open the Violentmonkey dashboard and delete/disable every older `BEST Cheat for Chess.com & Lichess` entry (any `18.0.0` copy shows the old panel with no lock screen). Only one `19.8.0` entry should be enabled. The toolbar menu carries `BestChess: Cloud License`, `BestChess: Session Guardian`, `BestChess: Show / Hide Panel`, `BestChess: Command Palette`, `BestChess: Re-verify License`, `BestChess: Copy HWID`, and `BestChess: Diagnostics`. Full notes: `docs/UPGRADE-v19.md`.
 
 Admin routes require `Authorization: Bearer <ADMIN_TOKEN>`:
 

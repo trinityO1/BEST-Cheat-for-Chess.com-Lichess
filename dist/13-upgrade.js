@@ -1,5 +1,5 @@
 // ============================================================================
-// BEST Cheat for Chess.com & Lichess v19.7.0 — 13-upgrade.js
+// BEST Cheat for Chess.com & Lichess v19.8.0 — 13-upgrade.js
 // UI Overhaul · Session Guardian (anti-ban) · Stealth Hardening · Cloud License
 // Loads AFTER 01..12 via @require. No edits to the original modules required.
 // ============================================================================
@@ -13,7 +13,7 @@
         return;
     }
 
-    const UPGRADE_VERSION = "19.7.0";
+    const UPGRADE_VERSION = "19.8.0";
     // Always-online license server. Hardcoded; there is no local fallback.
     const KEY_API_BASE = "https://ech0-keys.universal-badge.workers.dev";
 
@@ -1506,7 +1506,7 @@
                     close();
                 }
             }, true);
-            return { wrap, close };
+            return { wrap, close, open };
         }
 
         function install(requireRef) {
@@ -1814,6 +1814,7 @@
             refs.btnDeactivate.addEventListener("click", () => { kc.deactivate(); refreshKeyUI(); });
 
             const palette = buildPalette(shadow);
+            state._upgPaletteOpen = () => { try { palette.open(); } catch (_) {} };
 
             const unsubKey = kc.subscribe((snap) => {
                 refreshKeyUI();
@@ -1824,6 +1825,7 @@
             state._upgCleanup = () => {
                 try { unsubKey(); } catch (_) {}
                 try { palette.close(); } catch (_) {}
+                state._upgPaletteOpen = null;
             };
 
             refreshKeyUI();
@@ -1834,7 +1836,137 @@
             }, 500);
         }
 
-        Object.assign(exports, { install, toast, fmtDuration });
+        Object.assign(exports, { install, toast, fmtDuration, setPanelTab, copyText });
+    });
+
+    // ------------------------------------------------------------------------
+    // upgrade/menu.js — Violentmonkey/Tampermonkey userscript menu commands
+    // ------------------------------------------------------------------------
+    __BC.define("upgrade/menu.js", function (module, exports, require) {
+        let registered = false;
+
+        function register(label, fn, accessKey) {
+            try {
+                if (typeof GM_registerMenuCommand === "function") {
+                    const id = GM_registerMenuCommand(label, fn, accessKey);
+                    return id !== undefined && id !== null ? id : true;
+                }
+                if (typeof GM !== "undefined" && typeof GM.registerMenuCommand === "function") {
+                    Promise.resolve(GM.registerMenuCommand(label, fn, accessKey)).catch(() => {});
+                    return true;
+                }
+            } catch (_) {}
+            return false;
+        }
+
+        function ensurePanel() {
+            const { state } = require("core/state.js");
+            if (!state.ui?.panel || !state.shadow) {
+                try {
+                    const { isSupportedScriptPage } = require("core/config.js");
+                    if (!isSupportedScriptPage() || !document.body) return false;
+                    require("ui/create-ui.js").createUI();
+                    try { require("ui/update-ui.js").syncAllUI(); } catch (_) {}
+                    if (state.ui?.panel && !state._upgUiInstalled) require("upgrade/ui-skin.js").install(require);
+                } catch (err) {
+                    console.warn("[BestChess-Upgrade] Menu could not mount panel:", err);
+                    return false;
+                }
+            }
+            if (!state.ui?.panel) return false;
+            if (!state.uiVisible || state.ui.panel.classList.contains("ui-hidden")) {
+                try { require("core/storage.js").saveSetting("uiHidden", false); } catch (_) {}
+                state.uiVisible = true;
+                try {
+                    if (typeof state._applyUiVisibility === "function") state._applyUiVisibility();
+                    else state.ui.panel.classList.remove("ui-hidden");
+                } catch (_) {
+                    try { state.ui.panel.classList.remove("ui-hidden"); } catch (_) {}
+                }
+            }
+            return true;
+        }
+
+        function openTab(tab) {
+            if (!ensurePanel()) return;
+            require("upgrade/ui-skin.js").setPanelTab(tab);
+        }
+
+        function togglePanel() {
+            const { state } = require("core/state.js");
+            if (!state.ui?.panel) { ensurePanel(); return; }
+            const nextVisible = !state.uiVisible;
+            try { require("core/storage.js").saveSetting("uiHidden", !nextVisible); } catch (_) {}
+            state.uiVisible = nextVisible;
+            try {
+                if (typeof state._applyUiVisibility === "function") state._applyUiVisibility();
+                else state.ui.panel.classList.toggle("ui-hidden", !nextVisible);
+            } catch (_) {
+                try { state.ui.panel.classList.toggle("ui-hidden", !nextVisible); } catch (_) {}
+            }
+            try { require("upgrade/ui-skin.js").toast(nextVisible ? "Panel shown" : "Panel hidden (Alt+H restores it)", "good"); } catch (_) {}
+        }
+
+        function openPalette() {
+            if (!ensurePanel()) return;
+            const { state } = require("core/state.js");
+            if (typeof state._upgPaletteOpen === "function") state._upgPaletteOpen();
+        }
+
+        function copyHwid() {
+            const snap = require("upgrade/key-client.js").getSnapshot();
+            try { require("upgrade/ui-skin.js").copyText(snap.hwid); } catch (_) {}
+            try { require("upgrade/ui-skin.js").toast("HWID copied", "good"); } catch (_) {}
+        }
+
+        function reverify() {
+            const kc = require("upgrade/key-client.js");
+            openTab("key");
+            kc.refresh({ showChecking: true, heartbeat: true }).catch(() => {});
+        }
+
+        function diagnostics() {
+            const { state } = require("core/state.js");
+            const kc = require("upgrade/key-client.js");
+            const snap = kc.getSnapshot();
+            const ver = require("upgrade/store.js").UPGRADE_VERSION;
+            const report = {
+                upgradeVersion: ver,
+                panelMounted: Boolean(state.ui?.panel),
+                panelHidden: Boolean(state.ui?.panel?.classList?.contains("ui-hidden")),
+                licenseStatus: snap.status,
+                licenseMessage: snap.message,
+                hwid: snap.hwid,
+                apiBase: snap.apiBase
+            };
+            try { console.log("[BestChess] Diagnostics", report); } catch (_) {}
+            if (ensurePanel()) {
+                require("upgrade/ui-skin.js").setPanelTab("key");
+                const kind = snap.status === "valid" ? "good" : "warn";
+                require("upgrade/ui-skin.js").toast("v" + ver + " · license " + snap.status + (snap.message ? " — " + snap.message : ""), kind);
+            }
+        }
+
+        function registerAll() {
+            if (registered) return;
+            registered = true;
+            const commands = [
+                ["BestChess: Cloud License", () => openTab("key"), "l"],
+                ["BestChess: Session Guardian", () => openTab("guard"), "g"],
+                ["BestChess: Show / Hide Panel (Alt+H)", togglePanel, "h"],
+                ["BestChess: Command Palette (Ctrl+K)", openPalette, "k"],
+                ["BestChess: Re-verify License", reverify, "r"],
+                ["BestChess: Copy HWID", copyHwid, "c"],
+                ["BestChess: Diagnostics", diagnostics, "d"]
+            ];
+            const results = commands.map(([label, fn, key]) => Boolean(register(label, fn, key)));
+            const ok = results.some(Boolean);
+            if (!ok) {
+                try { console.warn("[BestChess-Upgrade] Menu commands unavailable; grant GM_registerMenuCommand to enable."); } catch (_) {}
+            }
+        }
+
+        Object.assign(exports, { registerAll, ensurePanel });
     });
 
     // ------------------------------------------------------------------------
@@ -1842,6 +1974,42 @@
     // ------------------------------------------------------------------------
     __BC.define("upgrade/boot.js", function (module, exports, require) {
         let started = false;
+
+        function ensurePanelMounted() {
+            try {
+                const { state } = require("core/state.js");
+                if (state.ui?.panel && state.shadow) {
+                    if (!state._upgUiInstalled) require("upgrade/ui-skin.js").install(require);
+                    return true;
+                }
+                const { isSupportedScriptPage } = require("core/config.js");
+                if (!isSupportedScriptPage() || !document.body) return false;
+                require("ui/create-ui.js").createUI();
+                try { require("ui/update-ui.js").syncAllUI(); } catch (_) {}
+                if (state.ui?.panel && !state._upgUiInstalled) require("upgrade/ui-skin.js").install(require);
+                return Boolean(state.ui?.panel);
+            } catch (err) {
+                try { console.warn("[BestChess-Upgrade] UI watchdog error:", err); } catch (_) {}
+                return false;
+            }
+        }
+
+        function startWatchdog() {
+            const tick = () => { ensurePanelMounted(); };
+            try {
+                if (document.readyState === "loading") {
+                    document.addEventListener("DOMContentLoaded", () => { tick(); setTimeout(tick, 150); }, { once: true });
+                } else {
+                    tick();
+                    setTimeout(tick, 150);
+                }
+                let checks = 0;
+                const timer = setInterval(() => {
+                    checks++;
+                    if (ensurePanelMounted() || checks >= 20) clearInterval(timer);
+                }, 1000);
+            } catch (_) {}
+        }
 
         function start() {
             if (started) return;
@@ -1864,13 +2032,19 @@
                 // Start the license check immediately after boot; auto moves stay blocked until valid.
                 keyClient.refresh({ showChecking: false }).catch(() => {});
 
+                // Userscript manager menu entries (Violentmonkey/Tampermonkey toolbar menu).
+                require("upgrade/menu.js").registerAll();
+
+                // Self-heal: mount the panel even if the base timer was throttled or delayed.
+                startWatchdog();
+
                 console.log("[BestChess] Upgrade " + require("upgrade/store.js").UPGRADE_VERSION + " loaded (Guard + Stealth + Cloud License).");
             } catch (err) {
                 console.warn("[BestChess-Upgrade] Boot error:", err);
             }
         }
 
-        Object.assign(exports, { start });
+        Object.assign(exports, { start, ensurePanelMounted });
     });
 
     // ------------------------------------------------------------------------
