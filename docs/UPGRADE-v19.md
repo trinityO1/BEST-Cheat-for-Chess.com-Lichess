@@ -21,7 +21,7 @@ This fork adds an additive `dist/13-upgrade.js` chunk on top of the 12 generated
 3. Install the fork userscript from URL:
 
    ```
-   https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/userscript/best-cheat.user.js
+   https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/best-cheat.user.js
    ```
 
    Violentmonkey dashboard → **+** → **Install from URL** → paste → **Confirm installation**. Opening the raw URL in a browser with Violentmonkey installed also works.
