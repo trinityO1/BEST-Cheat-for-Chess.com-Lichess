@@ -1,6 +1,6 @@
 // ============================================================================
-// BEST Cheat for Chess.com & Lichess v19.8.0 — 13-upgrade.js
-// UI Overhaul · Session Guardian (anti-ban) · Stealth Hardening · Cloud License
+// BEST Cheat for Chess.com & Lichess v19.9.0 — 13-upgrade.js
+// UI Overhaul · Session Guardian (anti-ban) · Stealth Hardening · Unlocked
 // Loads AFTER 01..12 via @require. No edits to the original modules required.
 // ============================================================================
 (function () {
@@ -13,9 +13,7 @@
         return;
     }
 
-    const UPGRADE_VERSION = "19.8.0";
-    // Always-online license server. Hardcoded; there is no local fallback.
-    const KEY_API_BASE = "https://ech0-keys.universal-badge.workers.dev";
+    const UPGRADE_VERSION = "19.9.0";
 
     // ------------------------------------------------------------------------
     // upgrade/store.js — sync-capable storage + GM-aware JSON HTTP
@@ -61,68 +59,7 @@
             }
         }
 
-        function parseMaybeJson(text) {
-            if (typeof text !== "string" || !text) return null;
-            try { return JSON.parse(text); } catch (_) { return null; }
-        }
-
-        function httpJson(url, body, timeoutMs = 12000) {
-            return new Promise((resolve, reject) => {
-                const payload = JSON.stringify(body || {});
-                const headers = { "Content-Type": "application/json", "Accept": "application/json" };
-                const req = {
-                    method: "POST",
-                    url,
-                    headers,
-                    data: payload,
-                    timeout: timeoutMs,
-                    onload: (res) => {
-                        const json = parseMaybeJson(res.responseText);
-                        if (res.status >= 200 && res.status < 300) {
-                            if (!json || typeof json !== "object") return reject(new Error("bad_json"));
-                            return resolve(json);
-                        }
-                        if (json && typeof json === "object") {
-                            json.ok = false;
-                            json.httpStatus = res.status;
-                            return resolve(json);
-                        }
-                        return resolve({ ok: false, error: "http_" + res.status, httpStatus: res.status });
-                    },
-                    onerror: () => reject(new Error("network")),
-                    ontimeout: () => reject(new Error("timeout")),
-                    onabort: () => reject(new Error("aborted"))
-                };
-                try {
-                    if (typeof GM_xmlhttpRequest === "function") {
-                        GM_xmlhttpRequest(req);
-                        return;
-                    }
-                    if (typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function") {
-                        Promise.resolve(GM.xmlHttpRequest(req)).then((res) => req.onload(res)).catch(() => req.onerror());
-                        return;
-                    }
-                    fetch(url, { method: "POST", headers, body: payload })
-                        .then(async (res) => {
-                            const txt = await res.text().catch(() => "");
-                            req.onload({ status: res.status, responseText: txt });
-                        })
-                        .catch(() => req.onerror());
-                } catch (err) {
-                    reject(err);
-                }
-            });
-        }
-
-        function apiBase() {
-            return KEY_API_BASE;
-        }
-
-        function setApiBase() {
-            return KEY_API_BASE;
-        }
-
-        Object.assign(exports, { gmRead, gmWrite, httpJson, UPGRADE_VERSION, KEY_API_BASE, apiBase, setApiBase });
+        Object.assign(exports, { gmRead, gmWrite, UPGRADE_VERSION });
     });
 
     // ------------------------------------------------------------------------
@@ -220,12 +157,7 @@
             }
         }
 
-        function keyLocked() {
-            try { return require("upgrade/key-client.js").isLocked(); } catch (_) { return false; }
-        }
-
         function canAutomate() {
-            if (keyLocked()) return false;
             if (G.manualPaused) return false;
             const now = performance.now();
             if (G.breakUntil > now) return false;
@@ -383,7 +315,6 @@
         }
 
         function beforeMove(move, isManual) {
-            if (keyLocked()) return { block: true, reason: "locked" };
             if (!G.inited || !G.ctx) return { allow: true };
             try {
                 if (G.ctx.isPuzzlePage()) return { allow: true };
@@ -482,332 +413,6 @@
             startTimers,
             emit,
             clamp
-        });
-    });
-
-    // ------------------------------------------------------------------------
-    // upgrade/key-client.js — cloud license activation, HWID binding, always online
-    // ------------------------------------------------------------------------
-    __BC.define("upgrade/key-client.js", function (module, exports, require) {
-        const { gmRead, gmWrite, httpJson, UPGRADE_VERSION, apiBase } = require("upgrade/store.js");
-
-        const STORE_KEY = "bcu_license_v1";
-        const HWID_KEY = "bcu_hwid_v1";
-
-        const KC = {
-            status: "unchecked", // unchecked | checking | valid | locked
-            plan: "",
-            key: "",
-            token: "",
-            expiresAt: 0,
-            lastValidAt: 0,
-            message: "",
-            hwid: "",
-            inited: false,
-            checking: false,
-            lastRefreshAt: 0,
-            timers: [],
-            subscribers: new Set()
-        };
-
-        const ERROR_TEXT = {
-            invalid_key: "Key not recognized.",
-            key_expired: "This key has expired.",
-            banned: "This key has been revoked.",
-            revoked: "This key has been revoked.",
-            hwid_limit: "Key is bound to another device. Reset HWID from the dashboard first.",
-            hwid_mismatch: "This license is bound to a different device.",
-            token_expired: "Session expired — re-activate your key.",
-            invalid_token: "Session invalid — re-activate your key.",
-            rate_limited: "Too many attempts. Wait a minute and try again.",
-            not_found: "Key not found.",
-            bad_request: "Malformed request.",
-            server_error: "License server error. Try again shortly."
-        };
-
-        function normalizeKey(raw) {
-            return String(raw || "").trim().toUpperCase().replace(/\s+/g, "");
-        }
-
-        function fnv1a(str) {
-            let h = 0x811c9dc5;
-            for (let i = 0; i < str.length; i++) {
-                h ^= str.charCodeAt(i);
-                h = Math.imul(h, 0x01000193);
-            }
-            return (h >>> 0).toString(16).padStart(8, "0");
-        }
-
-        function computeHwid() {
-            const n = navigator;
-            const s = (typeof screen !== "undefined" && screen) || {};
-            const parts = [
-                n.userAgent || "",
-                n.language || "",
-                Array.isArray(n.languages) ? n.languages.join(",") : "",
-                n.platform || "",
-                String(n.hardwareConcurrency || 0),
-                String(n.deviceMemory || 0),
-                `${s.width || 0}x${s.height || 0}x${s.colorDepth || 0}`,
-                String(new Date().getTimezoneOffset()),
-                (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ""; } catch (_) { return ""; } })()
-            ];
-            let fp = "";
-            try {
-                const c = document.createElement("canvas");
-                c.width = 220; c.height = 40;
-                const ctx = c.getContext("2d");
-                if (ctx) {
-                    ctx.textBaseline = "top";
-                    ctx.font = "14px Arial";
-                    ctx.fillStyle = "#f60";
-                    ctx.fillRect(0, 0, 220, 40);
-                    ctx.fillStyle = "#069";
-                    ctx.fillText("BestChess-HWID-" + (n.language || "en"), 4, 8);
-                    fp += c.toDataURL().slice(-80);
-                }
-            } catch (_) {}
-            try {
-                const gl = document.createElement("canvas").getContext("webgl");
-                if (gl) {
-                    const dbg = gl.getExtension("WEBGL_debug_renderer_info");
-                    fp += "|" + (dbg ? gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) : (gl.getParameter(gl.RENDERER) || ""));
-                }
-            } catch (_) {}
-            parts.push(fp);
-            const joined = parts.join("|");
-            return "u-" + fnv1a(joined) + fnv1a(joined.split("").reverse().join(""));
-        }
-
-        function getOrCreateHwid() {
-            const cached = gmRead(HWID_KEY, "");
-            if (typeof cached === "string" && /^u-[0-9a-f]{16}$/.test(cached)) return cached;
-            const fresh = computeHwid();
-            gmWrite(HWID_KEY, fresh);
-            return fresh;
-        }
-
-        function persist() {
-            gmWrite(STORE_KEY, {
-                key: KC.key,
-                token: KC.token,
-                plan: KC.plan,
-                expiresAt: KC.expiresAt,
-                lastValidAt: KC.lastValidAt
-            });
-        }
-
-        function restore() {
-            KC.hwid = getOrCreateHwid();
-            const rec = gmRead(STORE_KEY, null);
-            if (rec && typeof rec === "object") {
-                KC.key = typeof rec.key === "string" ? rec.key : "";
-                KC.token = typeof rec.token === "string" ? rec.token : "";
-                KC.plan = typeof rec.plan === "string" ? rec.plan : "";
-                KC.expiresAt = Number(rec.expiresAt) || 0;
-                KC.lastValidAt = Number(rec.lastValidAt) || 0;
-            }
-            KC.status = (KC.token && KC.key) ? "checking" : "locked";
-            if (!KC.token) KC.message = "Enter a license key to activate.";
-        }
-
-        function emit() {
-            const snap = getSnapshot();
-            for (const fn of KC.subscribers) {
-                try { fn(snap); } catch (_) {}
-            }
-        }
-
-        function isLocked() {
-            return KC.status !== "valid";
-        }
-
-        function getSnapshot() {
-            return {
-                status: KC.status,
-                plan: KC.plan,
-                key: KC.key,
-                expiresAt: KC.expiresAt,
-                lastValidAt: KC.lastValidAt,
-                message: KC.message,
-                hwid: KC.hwid,
-                locked: isLocked(),
-                apiBase: apiBase()
-            };
-        }
-
-        function errText(code) {
-            return ERROR_TEXT[code] || ("Request failed: " + (code || "unknown"));
-        }
-
-        function applyServerPayload(json) {
-            if (json.token) KC.token = String(json.token);
-            if (json.plan) KC.plan = String(json.plan);
-            if (Number.isFinite(Number(json.expiresAt))) KC.expiresAt = Number(json.expiresAt);
-            KC.lastValidAt = Date.now();
-        }
-
-        async function activate(rawKey) {
-            const key = normalizeKey(rawKey);
-            if (!key) {
-                KC.message = "Enter a key first.";
-                emit();
-                return { ok: false, error: "empty", message: KC.message };
-            }
-            KC.status = "checking";
-            KC.message = "Contacting license server…";
-            emit();
-            try {
-                const json = await httpJson(`${apiBase()}/v1/activate`, {
-                    key,
-                    hwid: KC.hwid,
-                    version: UPGRADE_VERSION
-                });
-                if (!json || json.ok !== true) {
-                    const code = (json && json.error) || "server_error";
-                    KC.status = "locked";
-                    KC.message = errText(code);
-                    KC.key = key;
-                    emit();
-                    return { ok: false, error: code, message: KC.message };
-                }
-                KC.key = key;
-                KC.token = "";
-                KC.plan = "";
-                KC.expiresAt = 0;
-                applyServerPayload(json);
-                KC.status = "valid";
-                KC.message = "Activated. Plan: " + (KC.plan || "standard") + ".";
-                persist();
-                emit();
-                return { ok: true, plan: KC.plan, expiresAt: KC.expiresAt };
-            } catch (_) {
-                KC.status = "locked";
-                KC.message = "Cannot reach license server — online validation required.";
-                emit();
-                return { ok: false, error: "network", message: KC.message };
-            }
-        }
-
-        async function refresh(opts = {}) {
-            if (KC.checking) return KC.status === "valid";
-            if (!KC.token || !KC.key) {
-                KC.status = "locked";
-                KC.message = "Enter a license key to activate.";
-                emit();
-                return false;
-            }
-            KC.checking = true;
-            if (opts.showChecking) {
-                KC.status = "checking";
-                emit();
-            }
-            const endpoint = opts.heartbeat ? "/v1/heartbeat" : "/v1/validate";
-            const body = {
-                token: KC.token,
-                hwid: KC.hwid,
-                version: UPGRADE_VERSION
-            };
-            if (opts.heartbeat) {
-                try {
-                    const g = require("upgrade/guard.js").getStatus();
-                    body.risk = g.risk;
-                    body.moves = g.moves;
-                } catch (_) {}
-            }
-            try {
-                const json = await httpJson(`${apiBase()}${endpoint}`, body);
-                KC.checking = false;
-                KC.lastRefreshAt = Date.now();
-                if (json && json.ok === true) {
-                    applyServerPayload(json);
-                    if (json.plan) KC.plan = String(json.plan);
-                    KC.status = "valid";
-                    KC.message = "";
-                    persist();
-                    emit();
-                    return true;
-                }
-                const code = (json && json.error) || "server_error";
-                if (code === "server_error" || String(code).startsWith("http_5")) {
-                    KC.status = "locked";
-                    KC.message = "License server unavailable — online validation required.";
-                    emit();
-                    return false;
-                }
-                if (code === "token_expired" || code === "invalid_token" || code === "hwid_mismatch" || code === "not_found" || code === "banned" || code === "revoked") {
-                    KC.token = "";
-                    persist();
-                }
-                KC.status = "locked";
-                KC.message = errText(code);
-                emit();
-                return false;
-            } catch (_) {
-                KC.checking = false;
-                KC.status = "locked";
-                KC.message = "Offline — online license validation required. Reconnect to continue.";
-                emit();
-                return false;
-            }
-        }
-
-        function deactivate() {
-            KC.key = "";
-            KC.token = "";
-            KC.plan = "";
-            KC.expiresAt = 0;
-            KC.lastValidAt = 0;
-            KC.status = "locked";
-            KC.message = "Local license cleared.";
-            persist();
-            emit();
-        }
-
-        function init() {
-            if (KC.inited) return;
-            KC.inited = true;
-            restore();
-            refresh({ showChecking: false }).catch(() => {});
-            // Always-online: short heartbeat so revocation, expiry and network loss lock quickly.
-            KC.timers.push(setInterval(() => {
-                if (KC.token) refresh({ heartbeat: true }).catch(() => {});
-            }, 60 * 1000));
-            document.addEventListener("visibilitychange", () => {
-                if (document.visibilityState === "visible" && KC.token && (Date.now() - KC.lastRefreshAt) > 15000) {
-                    refresh({ heartbeat: true }).catch(() => {});
-                }
-            });
-            window.addEventListener("online", () => {
-                if (KC.token) refresh({ heartbeat: true }).catch(() => {});
-            });
-            window.addEventListener("offline", () => {
-                if (KC.status === "valid") {
-                    KC.status = "locked";
-                    KC.message = "Offline — online license validation required. Reconnect to continue.";
-                    emit();
-                }
-            });
-        }
-
-        function subscribe(fn) {
-            if (typeof fn === "function") KC.subscribers.add(fn);
-            return () => KC.subscribers.delete(fn);
-        }
-
-        function normalizeKeyPublic(raw) { return normalizeKey(raw); }
-
-        Object.assign(exports, {
-            KC,
-            init,
-            activate,
-            refresh,
-            deactivate,
-            isLocked,
-            getSnapshot,
-            subscribe,
-            normalizeKey: normalizeKeyPublic,
-            ERROR_TEXT
         });
     });
 
@@ -967,7 +572,7 @@
     });
 
     // ------------------------------------------------------------------------
-    // upgrade/ui-skin.js — modern skin, Guard & Key panes, lock screen, palette
+    // upgrade/ui-skin.js — modern skin, Guard pane, command palette
     // ------------------------------------------------------------------------
     __BC.define("upgrade/ui-skin.js", function (module, exports, require) {
         const CSS = `
@@ -1039,10 +644,8 @@
     box-shadow: 0 0 0 1px rgba(63,185,80,0.40) inset, 0 2px 10px -4px rgba(63,185,80,0.5);
 }
 .upg-pane { display: none; flex-direction: column; gap: 8px; padding-bottom: 6px; }
-#enginePanel[data-tab="guard"] #panelGrid,
-#enginePanel[data-tab="key"] #panelGrid { display: none !important; }
+#enginePanel[data-tab="guard"] #panelGrid { display: none !important; }
 #enginePanel[data-tab="guard"] #upgGuardPane { display: flex; }
-#enginePanel[data-tab="key"] #upgKeyPane { display: flex; }
 .upg-pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 2px 2px 0; }
 .upg-pane-title { font-size: 14px; font-weight: 800; letter-spacing: 0.01em; }
 .upg-pane-sub { font-size: 10.5px; color: var(--bot-t-sec, #8b949e); margin-top: 1px; }
@@ -1125,44 +728,6 @@
 .upg-hint.is-bad { color: #ffb4ae; }
 .upg-hint.is-good { color: #9be9a8; }
 .upg-mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important; }
-.upg-lic-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--bot-t-sec, #8b949e); }
-.upg-lic-row b { color: var(--bot-t, #f0f6fc); font-weight: 700; font-size: 11.5px; max-width: 62%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.upg-key-row { display: flex; gap: 6px; align-items: center; }
-.upg-key-row input {
-    flex: 1 1 auto; min-width: 0; height: 30px; padding: 0 9px;
-    border-radius: 8px; border: 1px solid rgba(255,255,255,0.14);
-    background: rgba(0,0,0,0.3); color: var(--bot-t, #f0f6fc);
-    font-size: 12px; letter-spacing: 0.04em; outline: none;
-}
-.upg-key-row input:focus { border-color: var(--upg-accent); box-shadow: 0 0 0 2px rgba(88,166,255,0.18); }
-.upg-kv { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--bot-t-sec, #8b949e); }
-.upg-kv code { font-size: 10px; opacity: 0.85; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 74%; }
-#upgLockOverlay {
-    display: none; position: absolute; inset: 0; z-index: 60;
-    flex-direction: column; align-items: center; justify-content: center; gap: 12px;
-    padding: 22px; text-align: center;
-    background: radial-gradient(120% 90% at 50% 0%, rgba(31,111,235,0.22), rgba(10,13,18,0.97) 60%);
-    border-radius: inherit;
-    backdrop-filter: blur(18px);
-    pointer-events: auto;
-}
-#enginePanel.upg-locked > #upgLockOverlay { display: flex; }
-#enginePanel.upg-locked #panelContent { display: none !important; }
-.upg-lock-badge { width: 46px; height: 46px; border-radius: 14px; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, rgba(88,166,255,0.28), rgba(63,185,80,0.18)); border: 1px solid rgba(255,255,255,0.14); color: #fff; box-shadow: 0 8px 28px -8px rgba(88,166,255,0.65); }
-.upg-lock-title { font-size: 16px; font-weight: 900; letter-spacing: 0.01em; }
-.upg-lock-sub { font-size: 11px; color: var(--bot-t-sec, #8b949e); line-height: 1.5; max-width: 300px; }
-.upg-lock-form { display: flex; flex-direction: column; gap: 7px; width: 100%; max-width: 300px; }
-.upg-lock-form input {
-    height: 34px; border-radius: 9px; border: 1px solid rgba(255,255,255,0.16);
-    background: rgba(0,0,0,0.35); color: #fff; text-align: center;
-    font-size: 12.5px; letter-spacing: 0.06em; outline: none;
-}
-.upg-lock-form input:focus { border-color: var(--upg-accent); box-shadow: 0 0 0 2px rgba(88,166,255,0.22); }
-.upg-lock-foot { font-size: 10px; color: var(--bot-t-sec, #8b949e); display: flex; gap: 10px; align-items: center; justify-content: center; flex-wrap: wrap; }
-.upg-lock-foot button { background: none; border: none; color: var(--upg-accent); cursor: pointer; font-size: 10px; text-decoration: underline; padding: 0; }
-.upg-lock-adv { width: 100%; max-width: 300px; text-align: left; font-size: 10px; color: var(--bot-t-sec, #8b949e); }
-.upg-lock-adv summary { cursor: pointer; text-align: center; user-select: none; }
-.upg-lock-adv .upg-key-row { margin-top: 6px; }
 #upgToasts { position: absolute; right: 10px; bottom: 10px; z-index: 55; display: flex; flex-direction: column; gap: 6px; align-items: flex-end; pointer-events: none; max-width: 86%; }
 .upg-toast {
     padding: 7px 11px; border-radius: 10px; font-size: 11px; font-weight: 600;
@@ -1230,31 +795,6 @@
             return s + "s";
         }
 
-        function fmtDate(ms) {
-            if (!ms) return "—";
-            try { return new Date(ms).toLocaleString(); } catch (_) { return "—"; }
-        }
-
-        function copyText(text) {
-            try {
-                if (navigator.clipboard && navigator.clipboard.writeText) {
-                    navigator.clipboard.writeText(text).catch(() => {});
-                    return true;
-                }
-            } catch (_) {}
-            try {
-                const ta = document.createElement("textarea");
-                ta.value = text;
-                ta.style.position = "fixed";
-                ta.style.opacity = "0";
-                document.body.appendChild(ta);
-                ta.select();
-                document.execCommand("copy");
-                ta.remove();
-                return true;
-            } catch (_) { return false; }
-        }
-
         function bindStopDrag(el) {
             ["pointerdown", "mousedown", "touchstart"].forEach((t) => {
                 el.addEventListener(t, (e) => { e.stopPropagation(); }, { passive: true });
@@ -1268,7 +808,7 @@
             state.activeMainTab = tab;
             panel.dataset.tab = tab;
             const shadow = state.shadow;
-            const map = { engine: "tabEngine", features: "tabFeatures", guard: "upgTabGuard", key: "upgTabKey" };
+            const map = { engine: "tabEngine", features: "tabFeatures", guard: "upgTabGuard" };
             for (const [k, id] of Object.entries(map)) {
                 const el = shadow.getElementById(id);
                 if (el) el.classList.toggle("active", k === tab);
@@ -1281,7 +821,7 @@
             const panel = state.ui?.panel;
             if (!shadow || !panel) return;
             const tab = panel.dataset.tab || state.activeMainTab || "engine";
-            const map = { engine: "tabEngine", features: "tabFeatures", guard: "upgTabGuard", key: "upgTabKey" };
+            const map = { engine: "tabEngine", features: "tabFeatures", guard: "upgTabGuard" };
             for (const [k, id] of Object.entries(map)) {
                 const el = shadow.getElementById(id);
                 if (el) el.classList.toggle("active", k === tab);
@@ -1339,10 +879,6 @@
                 detail = why;
                 pillClass = "upg-pill upg-pill-warn";
                 pillText = "Paused";
-            } else if (require("upgrade/key-client.js").isLocked()) {
-                detail = "Locked — activate key";
-                pillClass = "upg-pill upg-pill-bad";
-                pillText = "Locked";
             }
             r.guardDetail.textContent = detail;
             r.guardStatePill.className = pillClass;
@@ -1359,60 +895,6 @@
                 const lbl = riskBadge.querySelector(".lbl");
                 if (lbl) lbl.textContent = "RISK " + s.risk;
             }
-        }
-
-        function refreshKeyUI() {
-            if (!installedRefs) return;
-            const r = installedRefs;
-            const kc = require("upgrade/key-client.js");
-            const s = kc.getSnapshot();
-            const statusText = s.status === "valid" ? "Active"
-                : s.status === "checking" ? "Checking…"
-                : "Locked";
-            const pillClass = s.status === "valid" ? "upg-pill upg-pill-good"
-                : s.status === "checking" ? "upg-pill"
-                : "upg-pill upg-pill-bad";
-
-            if (r.keyStatePill) {
-                r.keyStatePill.className = pillClass;
-                r.keyStatePill.textContent = statusText;
-            }
-            if (r.keyPlan) r.keyPlan.textContent = s.plan || "—";
-            if (r.keyExp) r.keyExp.textContent = s.expiresAt ? fmtDate(s.expiresAt) : "—";
-            if (r.keyChecked) r.keyChecked.textContent = s.lastValidAt ? fmtDate(s.lastValidAt) : "—";
-            if (r.keyHwid) r.keyHwid.textContent = s.hwid || "—";
-            if (r.keyMsg) {
-                r.keyMsg.textContent = s.message || "";
-                r.keyMsg.classList.toggle("is-bad", s.locked && Boolean(s.message));
-                r.keyMsg.classList.toggle("is-good", s.status === "valid");
-            }
-            if (r.lockHwid) r.lockHwid.textContent = s.hwid || "—";
-            const activeInKey = (() => {
-                try {
-                    const ae = require("core/state.js").state.shadow && require("core/state.js").state.shadow.activeElement;
-                    return Boolean(ae && r.keyPane.contains(ae));
-                } catch (_) { return false; }
-            })();
-            if (r.keyInput && s.key && !r.keyInput.value && !activeInKey) {
-                r.keyInput.value = s.key;
-            }
-            if (r.lockHwid) r.lockHwid.textContent = s.hwid || "—";
-            if (r.lockMsg) {
-                r.lockMsg.textContent = s.message && s.status !== "locked" ? s.message : (s.message || "");
-                r.lockMsg.classList.toggle("is-bad", s.status === "locked");
-            }
-
-            const keyBadge = r.keyBadge;
-            if (keyBadge) {
-                keyBadge.classList.toggle("is-good", s.status === "valid");
-                keyBadge.classList.toggle("is-warn", s.status === "checking");
-                keyBadge.classList.toggle("is-bad", s.status === "locked");
-                const lbl = keyBadge.querySelector(".lbl");
-                if (lbl) lbl.textContent = s.status === "valid" ? (s.plan ? s.plan.toUpperCase().slice(0, 10) : "PRO") : statusText.toUpperCase();
-            }
-
-            const panel = r.panel;
-            if (panel) panel.classList.toggle("upg-locked", s.locked);
         }
 
         function buildPalette(shadow) {
@@ -1434,13 +916,11 @@
             const open = () => {
                 const { state, settings } = require("core/state.js");
                 const guard = require("upgrade/guard.js");
-                const kc = require("upgrade/key-client.js");
                 const st = guard.getStatus();
                 actions = [
                     { label: "Open Engine tab", hint: "tab", run: () => setPanelTab("engine") },
                     { label: "Open Features tab", hint: "tab", run: () => setPanelTab("features") },
                     { label: "Open Session Guardian", hint: "tab", run: () => setPanelTab("guard") },
-                    { label: "Open Cloud License", hint: "tab", run: () => setPanelTab("key") },
                     { label: st.paused ? "Resume automation" : "Pause automation", hint: "guard", run: () => guard.togglePause() },
                     { label: "Take a 5-minute break", hint: "guard", run: () => guard.takeBreak(5) },
                     { label: "Reset risk statistics", hint: "guard", run: () => guard.resetStats() },
@@ -1449,8 +929,6 @@
                     { label: (settings.humanMode ? "Disable" : "Enable") + " Human Mode", hint: "toggle", run: () => { settings.humanMode = !settings.humanMode; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
                     { label: (settings.simulateMouse ? "Disable" : "Enable") + " Simulated Mouse", hint: "toggle", run: () => { settings.simulateMouse = !settings.simulateMouse; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
                     { label: (settings.streamerMode ? "Disable" : "Enable") + " Streamer Mode", hint: "toggle", run: () => { settings.streamerMode = !settings.streamerMode; try { require("ui/update-ui.js").syncAllUI(); } catch (_) {} } },
-                    { label: "Re-verify license with server", hint: "key", run: () => { kc.refresh({ showChecking: true, heartbeat: true }); } },
-                    { label: "Copy HWID", hint: "key", run: () => { copyText(kc.getSnapshot().hwid); toast("HWID copied", "good"); } }
                 ];
                 render("");
                 wrap.classList.add("open");
@@ -1513,7 +991,7 @@
             const { state, settings } = requireRef("core/state.js");
             if (!state.shadow || !state.ui?.panel) return;
             if (state._upgUiInstalled) {
-                if (installedRefs) { try { refreshGuardUI(); refreshKeyUI(); } catch (_) {} }
+                if (installedRefs) { try { refreshGuardUI(); } catch (_) {} }
                 return;
             }
             state._upgUiInstalled = true;
@@ -1528,17 +1006,8 @@
 
             // Header badges
             const headerRight = panel.querySelector("#panelHeader .header-right");
-            let keyBadge = null, riskBadge = null;
+            let riskBadge = null;
             if (headerRight) {
-                keyBadge = document.createElement("button");
-                keyBadge.type = "button";
-                keyBadge.id = "upgKeyBadge";
-                keyBadge.className = "upg-hdr-badge";
-                keyBadge.title = "Cloud license status";
-                keyBadge.innerHTML = `<span class="dot"></span><span class="lbl">KEY</span>`;
-                bindStopDrag(keyBadge);
-                keyBadge.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); setPanelTab("key"); });
-
                 riskBadge = document.createElement("button");
                 riskBadge.type = "button";
                 riskBadge.id = "upgRiskBadge";
@@ -1549,7 +1018,6 @@
                 riskBadge.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); setPanelTab("guard"); });
 
                 headerRight.insertBefore(riskBadge, headerRight.firstChild);
-                headerRight.insertBefore(keyBadge, headerRight.firstChild);
             }
 
             // Tabs
@@ -1560,13 +1028,7 @@
             tabGuard.className = "seg-btn upg-tab";
             tabGuard.textContent = "Guard";
             tabGuard.addEventListener("click", () => setPanelTab("guard"));
-            const tabKey = document.createElement("button");
-            tabKey.type = "button";
-            tabKey.id = "upgTabKey";
-            tabKey.className = "seg-btn upg-tab";
-            tabKey.textContent = "Key";
-            tabKey.addEventListener("click", () => setPanelTab("key"));
-            if (tabs) { tabs.appendChild(tabGuard); tabs.appendChild(tabKey); }
+            if (tabs) tabs.appendChild(tabGuard);
 
             // Keep original tab buttons in sync when clicked
             const origTabE = panel.querySelector("#tabEngine");
@@ -1637,67 +1099,13 @@
                 </div>`;
             inner.appendChild(guardPane);
 
-            const keyPane = document.createElement("div");
-            keyPane.id = "upgKeyPane";
-            keyPane.className = "upg-pane";
-            keyPane.innerHTML = `
-                <div class="upg-pane-head">
-                    <div>
-                        <div class="upg-pane-title">Cloud License</div>
-                        <div class="upg-pane-sub">HWID-bound access key · validated online, always connected</div>
-                    </div>
-                    <span id="upgKeyStatePill" class="upg-pill">Checking…</span>
-                </div>
-                <div class="upg-card">
-                    <div class="upg-lic-row"><span>Plan</span><b id="upgKeyPlan">—</b></div>
-                    <div class="upg-lic-row"><span>Expires</span><b id="upgKeyExp">—</b></div>
-                    <div class="upg-lic-row"><span>Last verified</span><b id="upgKeyChecked">—</b></div>
-                    <div class="upg-lic-row"><span>HWID</span><b id="upgKeyHwid" class="upg-mono">—</b></div>
-                    <div class="upg-btn-row">
-                        <button type="button" id="upgBtnCopyHwid" class="upg-btn upg-btn-ghost">Copy HWID</button>
-                        <button type="button" id="upgBtnReverify" class="upg-btn">Re-verify now</button>
-                    </div>
-                </div>
-                <div class="upg-card">
-                    <div class="upg-card-title">Activate key</div>
-                    <div class="upg-key-row">
-                        <input type="text" id="upgKeyInput" class="upg-mono" placeholder="ECH0-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocomplete="off">
-                        <button type="button" id="upgBtnActivate" class="upg-btn upg-btn-primary">Activate</button>
-                    </div>
-                    <div id="upgKeyMsg" class="upg-hint"></div>
-                    <div class="upg-btn-row">
-                        <button type="button" id="upgBtnDeactivate" class="upg-btn upg-btn-ghost">Clear local key</button>
-                    </div>
-                </div>`;
-            inner.appendChild(keyPane);
-
-            // Lock overlay
-            const lock = document.createElement("div");
-            lock.id = "upgLockOverlay";
-            lock.innerHTML = `
-                <div class="upg-lock-badge">
-                    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-                </div>
-                <div class="upg-lock-title">Activation required</div>
-                <div class="upg-lock-sub">This build is locked to a licensed device. Enter your access key to unlock the panel.</div>
-                <div class="upg-lock-form">
-                    <input type="text" id="upgLockInput" class="upg-mono" placeholder="ECH0-XXXX-XXXX-XXXX-XXXX" spellcheck="false" autocomplete="off">
-                    <button type="button" id="upgLockBtn" class="upg-btn upg-btn-primary">Activate license</button>
-                </div>
-                <div id="upgLockMsg" class="upg-hint"></div>
-                <div class="upg-lock-foot">
-                    <span>HWID: <code id="upgLockHwid" class="upg-mono"></code></span>
-                    <button type="button" id="upgLockCopy">copy</button>
-                </div>`;
-            panel.appendChild(lock);
-
             // Toasts
             const toasts = document.createElement("div");
             toasts.id = "upgToasts";
             panel.appendChild(toasts);
 
             const refs = {
-                panel, guardPane, keyPane, keyBadge, riskBadge, toasts,
+                panel, guardPane, riskBadge, toasts,
                 guardStatePill: guardPane.querySelector("#upgGuardStatePill"),
                 riskNum: guardPane.querySelector("#upgRiskNum"),
                 riskFill: guardPane.querySelector("#upgRiskFill"),
@@ -1722,27 +1130,10 @@
                 btnPause: guardPane.querySelector("#upgBtnPause"),
                 btnBreak: guardPane.querySelector("#upgBtnBreak"),
                 btnResetRisk: guardPane.querySelector("#upgBtnResetRisk"),
-                keyStatePill: keyPane.querySelector("#upgKeyStatePill"),
-                keyPlan: keyPane.querySelector("#upgKeyPlan"),
-                keyExp: keyPane.querySelector("#upgKeyExp"),
-                keyChecked: keyPane.querySelector("#upgKeyChecked"),
-                keyHwid: keyPane.querySelector("#upgKeyHwid"),
-                keyMsg: keyPane.querySelector("#upgKeyMsg"),
-                keyInput: keyPane.querySelector("#upgKeyInput"),
-                btnActivate: keyPane.querySelector("#upgBtnActivate"),
-                btnDeactivate: keyPane.querySelector("#upgBtnDeactivate"),
-                btnCopyHwid: keyPane.querySelector("#upgBtnCopyHwid"),
-                btnReverify: keyPane.querySelector("#upgBtnReverify"),
-                lockInput: lock.querySelector("#upgLockInput"),
-                lockBtn: lock.querySelector("#upgLockBtn"),
-                lockMsg: lock.querySelector("#upgLockMsg"),
-                lockHwid: lock.querySelector("#upgLockHwid"),
-                lockCopy: lock.querySelector("#upgLockCopy")
             };
             installedRefs = refs;
 
             const guard = requireRef("upgrade/guard.js");
-            const kc = requireRef("upgrade/key-client.js");
 
             const bindNumber = (el, key, transform) => {
                 el.addEventListener("change", () => {
@@ -1781,62 +1172,23 @@
             refs.btnBreak.addEventListener("click", () => { guard.takeBreak(5); toast("Break started: 5 minutes", "warn"); refreshGuardUI(); });
             refs.btnResetRisk.addEventListener("click", () => { guard.resetStats(); toast("Risk stats reset", "good"); refreshGuardUI(); });
 
-            const doActivate = async (inputEl, btnEl, msgEl) => {
-                const raw = (inputEl.value || "").trim();
-                if (!raw) {
-                    if (msgEl) { msgEl.textContent = "Enter a key first."; msgEl.classList.add("is-bad"); }
-                    return;
-                }
-                if (btnEl) { btnEl.disabled = true; btnEl.textContent = "Activating…"; }
-                const res = await kc.activate(raw);
-                if (btnEl) { btnEl.disabled = false; btnEl.textContent = "Activate"; }
-                if (res.ok) {
-                    toast("License activated — " + (res.plan || "standard"), "good");
-                    if (inputEl) inputEl.value = "";
-                } else {
-                    toast(res.message || "Activation failed", "bad");
-                }
-                refreshKeyUI();
-            };
-
-            refs.btnActivate.addEventListener("click", () => doActivate(refs.keyInput, refs.btnActivate, refs.keyMsg));
-            refs.keyInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doActivate(refs.keyInput, refs.btnActivate, refs.keyMsg); } });
-            refs.lockBtn.addEventListener("click", () => doActivate(refs.lockInput, refs.lockBtn, refs.lockMsg));
-            refs.lockInput.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); doActivate(refs.lockInput, refs.lockBtn, refs.lockMsg); } });
-            refs.lockCopy.addEventListener("click", () => { copyText(kc.getSnapshot().hwid); toast("HWID copied", "good"); });
-            refs.btnCopyHwid.addEventListener("click", () => { copyText(kc.getSnapshot().hwid); toast("HWID copied", "good"); });
-            refs.btnReverify.addEventListener("click", async () => {
-                refs.btnReverify.disabled = true;
-                await kc.refresh({ showChecking: true, heartbeat: true });
-                refs.btnReverify.disabled = false;
-                refreshKeyUI();
-            });
-            refs.btnDeactivate.addEventListener("click", () => { kc.deactivate(); refreshKeyUI(); });
-
             const palette = buildPalette(shadow);
             state._upgPaletteOpen = () => { try { palette.open(); } catch (_) {} };
 
-            const unsubKey = kc.subscribe((snap) => {
-                refreshKeyUI();
-                if (snap.status === "locked") panel.classList.add("upg-locked");
-                else panel.classList.remove("upg-locked");
-            });
             guard.subscribe(() => { try { refreshGuardUI(); } catch (_) {} });
             state._upgCleanup = () => {
-                try { unsubKey(); } catch (_) {}
                 try { palette.close(); } catch (_) {}
                 state._upgPaletteOpen = null;
             };
 
-            refreshKeyUI();
             refreshGuardUI();
             syncTabButtons();
             setInterval(() => {
-                try { refreshGuardUI(); refreshKeyUI(); syncTabButtons(); } catch (_) {}
+                try { refreshGuardUI(); syncTabButtons(); } catch (_) {}
             }, 500);
         }
 
-        Object.assign(exports, { install, toast, fmtDuration, setPanelTab, copyText });
+        Object.assign(exports, { install, toast, fmtDuration, setPanelTab });
     });
 
     // ------------------------------------------------------------------------
@@ -1913,37 +1265,17 @@
             if (typeof state._upgPaletteOpen === "function") state._upgPaletteOpen();
         }
 
-        function copyHwid() {
-            const snap = require("upgrade/key-client.js").getSnapshot();
-            try { require("upgrade/ui-skin.js").copyText(snap.hwid); } catch (_) {}
-            try { require("upgrade/ui-skin.js").toast("HWID copied", "good"); } catch (_) {}
-        }
-
-        function reverify() {
-            const kc = require("upgrade/key-client.js");
-            openTab("key");
-            kc.refresh({ showChecking: true, heartbeat: true }).catch(() => {});
-        }
-
         function diagnostics() {
             const { state } = require("core/state.js");
-            const kc = require("upgrade/key-client.js");
-            const snap = kc.getSnapshot();
             const ver = require("upgrade/store.js").UPGRADE_VERSION;
             const report = {
                 upgradeVersion: ver,
                 panelMounted: Boolean(state.ui?.panel),
-                panelHidden: Boolean(state.ui?.panel?.classList?.contains("ui-hidden")),
-                licenseStatus: snap.status,
-                licenseMessage: snap.message,
-                hwid: snap.hwid,
-                apiBase: snap.apiBase
+                panelHidden: Boolean(state.ui?.panel?.classList?.contains("ui-hidden"))
             };
             try { console.log("[BestChess] Diagnostics", report); } catch (_) {}
             if (ensurePanel()) {
-                require("upgrade/ui-skin.js").setPanelTab("key");
-                const kind = snap.status === "valid" ? "good" : "warn";
-                require("upgrade/ui-skin.js").toast("v" + ver + " · license " + snap.status + (snap.message ? " — " + snap.message : ""), kind);
+                require("upgrade/ui-skin.js").toast("v" + ver + " · unlocked · panel mounted", "good");
             }
         }
 
@@ -1951,12 +1283,9 @@
             if (registered) return;
             registered = true;
             const commands = [
-                ["BestChess: Cloud License", () => openTab("key"), "l"],
                 ["BestChess: Session Guardian", () => openTab("guard"), "g"],
                 ["BestChess: Show / Hide Panel (Alt+H)", togglePanel, "h"],
                 ["BestChess: Command Palette (Ctrl+K)", openPalette, "k"],
-                ["BestChess: Re-verify License", reverify, "r"],
-                ["BestChess: Copy HWID", copyHwid, "c"],
                 ["BestChess: Diagnostics", diagnostics, "d"]
             ];
             const results = commands.map(([label, fn, key]) => Boolean(register(label, fn, key)));
@@ -2019,9 +1348,6 @@
                 guard.init(require);
                 guard.startTimers();
 
-                const keyClient = require("upgrade/key-client.js");
-                keyClient.init();
-
                 const stealth = require("upgrade/stealth.js");
                 stealth.install(require);
 
@@ -2029,16 +1355,13 @@
                     if (s.breakActive) return;
                 });
 
-                // Start the license check immediately after boot; auto moves stay blocked until valid.
-                keyClient.refresh({ showChecking: false }).catch(() => {});
-
                 // Userscript manager menu entries (Violentmonkey/Tampermonkey toolbar menu).
                 require("upgrade/menu.js").registerAll();
 
                 // Self-heal: mount the panel even if the base timer was throttled or delayed.
                 startWatchdog();
 
-                console.log("[BestChess] Upgrade " + require("upgrade/store.js").UPGRADE_VERSION + " loaded (Guard + Stealth + Cloud License).");
+                console.log("[BestChess] Upgrade " + require("upgrade/store.js").UPGRADE_VERSION + " loaded (Guard + Stealth).");
             } catch (err) {
                 console.warn("[BestChess-Upgrade] Boot error:", err);
             }

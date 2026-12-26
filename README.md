@@ -52,15 +52,17 @@ BEST-Cheat-for-Chess.com-Lichess/
 
 ---
 
-## v19.8 License Server (Always Online)
+## v19.9 Upgrade Pack (License-Free)
 
-The fork adds `dist/13-upgrade.js` on top of the 12 generated chunks. Its cloud license client always talks to the live worker baked into `KEY_API_BASE`:
+The fork adds `dist/13-upgrade.js` on top of the 12 generated chunks. The cloud license/key gate has been **removed** — no lock screen, no activation key, no HWID binding, no server heartbeat, and no network dependency. The panel unlocks immediately on supported chess.com and lichess.org pages.
 
-```text
-https://ech0-keys.universal-badge.workers.dev
-```
+What remains:
 
-There is no offline grace, no local server fallback, and no runtime server-URL setting. Activation, 60-second heartbeats, tab-focus revalidation, and network-loss lockout are all enforced against that endpoint. The lock screen only takes an `ECH0-XXXX-XXXX-XXXX-XXXX` key.
+- **UI overhaul** — glass panel skin, upgraded tab pills, `RISK` header badge, Command Palette (`Ctrl/Cmd+K`), toasts, Guard tab.
+- **Session Guardian** — min reaction time, reaction jitter, hidden-tab pause, session breaks, hourly game cap, live risk meter with auto-pause, and held-move handling across pauses.
+- **Stealth hardening** — native-call masking against `Function.prototype.toString`, `navigator.webdriver` neutralization, synthetic pointer event enrichment.
+- **Violentmonkey menu commands** — `BestChess: Session Guardian`, `BestChess: Show / Hide Panel (Alt+H)`, `BestChess: Command Palette (Ctrl+K)`, `BestChess: Diagnostics`.
+- **Panel self-heal watchdog** — mounts the panel if the base timer was throttled or delayed.
 
 ### Quick install (Violentmonkey)
 
@@ -70,19 +72,9 @@ Install from:
 https://raw.githubusercontent.com/trinityO1/BEST-Cheat-for-Chess.com-Lichess/main/best-cheat.user.js
 ```
 
-Before enabling it, open the Violentmonkey dashboard and delete/disable every older `BEST Cheat for Chess.com & Lichess` entry (any `18.0.0` copy shows the old panel with no lock screen). Only one `19.8.0` entry should be enabled. The toolbar menu carries `BestChess: Cloud License`, `BestChess: Session Guardian`, `BestChess: Show / Hide Panel`, `BestChess: Command Palette`, `BestChess: Re-verify License`, `BestChess: Copy HWID`, and `BestChess: Diagnostics`. Full notes: `docs/UPGRADE-v19.md`.
+Before enabling it, open the Violentmonkey dashboard and delete/disable every older `BEST Cheat for Chess.com & Lichess` entry (any `18.0.0` copy shows the old stock panel). Only one `19.9.0` entry should be enabled. The toolbar menu carries `BestChess: Session Guardian`, `BestChess: Show / Hide Panel`, `BestChess: Command Palette`, and `BestChess: Diagnostics`. Full notes: `docs/UPGRADE-v19.md`.
 
-Admin routes require `Authorization: Bearer <ADMIN_TOKEN>`:
-
-```bash
-curl https://ech0-keys.universal-badge.workers.dev/v1/ping
-curl -X POST https://ech0-keys.universal-badge.workers.dev/admin/keys \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"count":5,"plan":"pro","days":30,"maxHwids":1,"note":"batch-1"}'
-```
-
-Worker source, D1 schema, and reference config live in `worker/`. See `docs/UPGRADE-v19.md` for install and operations notes.
+Legacy `worker/` license-server files are kept for reference only; the userscript no longer calls them.
 
 ---
 
